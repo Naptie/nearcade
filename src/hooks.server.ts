@@ -40,6 +40,7 @@ import { lookupIpRegion } from '$lib/endpoints/ip-lookup.server';
 import { handleWellKnown } from '$lib/endpoints/well-known.server';
 import { getClientIp } from '$lib/utils/ip.server';
 import { initDatabase } from '$lib/utils/index.server';
+import { applyCachePolicy } from '$lib/http/cache-policy.server';
 
 const reportError: HandleServerError = ({ status, error }) => {
   if (isHttpError(error)) {
@@ -152,6 +153,11 @@ const handleOptions: Handle = async ({ event, resolve }) => {
     return new Response(null, { status: 200, headers });
   }
   return resolve(event);
+};
+
+const handleCachePolicy: Handle = async ({ event, resolve }) => {
+  const response = await resolve(event);
+  return applyCachePolicy(event.request, response);
 };
 
 const handleSeo = createSeoHandler(locales);
@@ -415,6 +421,7 @@ const handleRequestLogging: Handle = async ({ event, resolve }) => {
 };
 
 export const handle: Handle = sequence(
+  handleCachePolicy,
   handleOptions,
   handleSeo,
   // Auth runs before the locale handlers so the signed-in user's stored

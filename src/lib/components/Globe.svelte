@@ -8,6 +8,15 @@
   import 'maplibre-gl/dist/maplibre-gl.css';
   import '$lib/styles/maplibre.css';
   import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
+  import cloudsTexture from '$lib/assets/globe/clouds.ktx2?url';
+  import clouds4kTexture from '$lib/assets/globe/clouds_4k.ktx2?url';
+  import dayMap4kTexture from '$lib/assets/globe/day_map_4k.ktx2?url';
+  import dayMap8kTexture from '$lib/assets/globe/day_map_8k.ktx2?url';
+  import nightLightsTexture from '$lib/assets/globe/nightlights.ktx2?url';
+  import nightLights4kTexture from '$lib/assets/globe/nightlights_4k.ktx2?url';
+  import normalMap4kTexture from '$lib/assets/globe/normal_map_4k.ktx2?url';
+  import specularMapTexture from '$lib/assets/globe/specular_map.ktx2?url';
+  import specularMap4kTexture from '$lib/assets/globe/specular_map_4k.ktx2?url';
   import { SvelteMap } from 'svelte/reactivity';
   import { SvelteURLSearchParams } from 'svelte/reactivity';
   import { m } from '$lib/paraglide/messages';
@@ -107,18 +116,18 @@
 
   const VISUAL_TEXTURE_URLS = {
     low: {
-      cloud: `${base}/globe/clouds_4k.ktx2`,
-      nightLights: `${base}/globe/nightlights_4k.ktx2`,
-      specular: `${base}/globe/specular_map_4k.ktx2`,
-      normal: `${base}/globe/normal_map_4k.ktx2`,
-      dayMap: `${base}/globe/day_map_4k.ktx2`
+      cloud: clouds4kTexture,
+      nightLights: nightLights4kTexture,
+      specular: specularMap4kTexture,
+      normal: normalMap4kTexture,
+      dayMap: dayMap4kTexture
     },
     high: {
-      cloud: `${base}/globe/clouds.ktx2`,
-      nightLights: `${base}/globe/nightlights.ktx2`,
-      specular: `${base}/globe/specular_map.ktx2`,
-      normal: `${base}/globe/normal_map_4k.ktx2`,
-      dayMap: `${base}/globe/day_map_8k.ktx2`
+      cloud: cloudsTexture,
+      nightLights: nightLightsTexture,
+      specular: specularMapTexture,
+      normal: normalMap4kTexture,
+      dayMap: dayMap8kTexture
     }
   };
 

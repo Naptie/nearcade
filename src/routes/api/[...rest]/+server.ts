@@ -8,8 +8,8 @@ import { createApiContext } from '$lib/api/context';
 import { API_PREFIX } from '$lib/api/mount';
 import { encodeErrorBody, notFoundResponse } from '$lib/api/errors';
 import { OPENAPI_DOCUMENT_OPTIONS, OPENAPI_SCHEMA_CONVERTERS } from '$lib/api/openapi';
-import { API_REFERENCE_SCRIPT } from '$lib/api/reference';
 import { API_DOCS_PATH } from '$lib/api/paths';
+import scalarReferenceUrl from '$scalar-reference/bundle?url';
 
 /**
  * The interactive API reference, served at `/api/docs`.
@@ -36,10 +36,7 @@ const referencePlugin = new OpenAPIReferencePlugin({
   specPath: '/../openapi.json',
   docsTitle: 'nearcade API Reference',
   docsProvider: 'scalar',
-  // The reference script is published into `static/` by
-  // `scripts/generate-api-reference.ts`, so it is served by the CDN like any
-  // other static asset instead of through a runtime route.
-  docsScriptUrl: `${base}${API_REFERENCE_SCRIPT}`,
+  docsScriptUrl: scalarReferenceUrl,
   docsHead: '<meta name="robots" content="noindex, nofollow" />',
   docsConfig: {
     // oRPC merges this configuration over the one it builds itself, so an

@@ -6,15 +6,9 @@ import { API_MOUNT } from '$lib/api/paths';
 /**
  * The published OpenAPI document.
  *
- * It is generated from the contract router at runtime rather than written to
- * `static/` at build time, so the document can never drift from the code that
- * serves the API: there is exactly one generator, and it is the same one the
- * contract check uses.
- *
  * The document is expensive to build (every Zod schema has to be converted to
  * JSON Schema), so the serialized body is memoized for the lifetime of the
- * process. The contract cannot change while the process is alive, so the
- * memoized body is always the current one.
+ * process.
  */
 let cached: Promise<{ body: string; etag: string }> | undefined;
 

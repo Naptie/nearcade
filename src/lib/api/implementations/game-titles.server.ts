@@ -18,10 +18,7 @@ const impl = implement(gameTitlesContract).$context<ApiContext>();
 
 export const gameTitlesImplementation = {
   list: impl.list.handler(async ({ context }) => {
-    context.resHeaders?.set(
-      'Cache-Control',
-      'public, max-age=86400, stale-while-revalidate=604800'
-    );
+    context.resHeaders?.set('Cache-Control', 'private, no-cache');
     return {
       titles: GAME_TITLES.map((title) => ({
         id: title.id,

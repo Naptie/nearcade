@@ -6,7 +6,7 @@
  * leaderboard block) would only reach clients after the cache TTL elapsed.
  */
 import redis, { ensureConnected } from '$lib/db/redis.server';
-import { getLocale } from '$lib/paraglide/runtime';
+import { getLocale, locales } from '$lib/paraglide/runtime';
 import type { Shop } from '$lib/types';
 import {
   METRO_RANKING_RADIUS_OPTIONS,
@@ -16,8 +16,11 @@ import {
 import { expandRegionHierarchyWithNames } from '$lib/regions/utils.server';
 import type { MongoClient } from 'mongodb';
 
-export const pickLocalizedName = (name: Record<string, string>, fallback: string): string => {
-  const locale = getLocale();
+export const pickLocalizedName = (
+  name: Record<string, string>,
+  fallback: string,
+  locale: string = getLocale()
+): string => {
   return (
     name[locale] ?? name[locale.split('-')[0]] ?? name.en ?? Object.values(name)[0] ?? fallback
   );
@@ -85,7 +88,10 @@ export interface HomeStatsResponse {
   };
 }
 
-export const computeHomeStats = async (client: MongoClient): Promise<HomeStatsResponse> => {
+export const computeHomeStats = async (
+  client: MongoClient,
+  locale: string = getLocale()
+): Promise<HomeStatsResponse> => {
   const db = client.db();
 
   const [totalShops, totalUsers, machineAgg] = await Promise.all([
@@ -141,10 +147,10 @@ export const computeHomeStats = async (client: MongoClient): Promise<HomeStatsRe
             const chain = await expandRegionHierarchyWithNames(entry.id);
             if (chain.length > 0) {
               const last = chain[chain.length - 1];
-              name = pickLocalizedName(last.name, entry.name);
+              name = pickLocalizedName(last.name, entry.name, locale);
               if (chain.length > 1) {
                 const parent = chain[chain.length - 2];
-                parentName = pickLocalizedName(parent.name, parent.id);
+                parentName = pickLocalizedName(parent.name, parent.id, locale);
               }
             }
           } catch {
@@ -243,7 +249,7 @@ export const computeHomeStats = async (client: MongoClient): Promise<HomeStatsRe
   const metroNetworkName = (networkId: string): string => {
     const network = metroNetworksById.get(networkId);
     if (!network) return '';
-    return network.names ? pickLocalizedName(network.names, network.name) : network.name;
+    return network.names ? pickLocalizedName(network.names, network.name, locale) : network.name;
   };
   const metroEntries = (await db
     .collection('metro_station_rankings')
@@ -283,7 +289,7 @@ export const computeHomeStats = async (client: MongoClient): Promise<HomeStatsRe
         .slice(0, TOP_N)
         .map((e) => ({
           id: e.id,
-          name: pickLocalizedName(e.names, e.name),
+          name: pickLocalizedName(e.names, e.name, locale),
           sublabel: metroNetworkName(e.networkId) || null,
           lat: e.location?.lat ?? 0,
           lon: e.location?.lon ?? 0,
@@ -296,7 +302,7 @@ export const computeHomeStats = async (client: MongoClient): Promise<HomeStatsRe
         .slice(0, TOP_N)
         .map((e) => ({
           id: e.id,
-          name: pickLocalizedName(e.names, e.name),
+          name: pickLocalizedName(e.names, e.name, locale),
           sublabel: metroNetworkName(e.networkId) || null,
           lat: e.location?.lat ?? 0,
           lon: e.location?.lon ?? 0,
@@ -323,20 +329,33 @@ interface CachedHomeStats {
   data: HomeStatsResponse;
 }
 
-export const writeHomeStatsCache = async (stats: HomeStatsResponse): Promise<void> => {
+export const writeHomeStatsCache = async (
+  stats: HomeStatsResponse,
+  locale: string = getLocale()
+): Promise<void> => {
   if (!redis) return;
   await ensureConnected();
   const payload: CachedHomeStats = { computedAt: Date.now(), data: stats };
-  await redis.set(HOME_STATS_CACHE_KEY, JSON.stringify(payload), { EX: PHYSICAL_TTL_SECONDS });
+  await redis.set(`${HOME_STATS_CACHE_KEY}:${locale}`, JSON.stringify(payload), {
+    EX: PHYSICAL_TTL_SECONDS
+  });
 };
 
-export const readHomeStatsCache = async (): Promise<{
+export const clearHomeStatsCache = async (): Promise<void> => {
+  if (!redis) return;
+  await ensureConnected();
+  await redis.del(locales.map((locale) => `${HOME_STATS_CACHE_KEY}:${locale}`));
+};
+
+export const readHomeStatsCache = async (
+  locale: string = getLocale()
+): Promise<{
   stats: HomeStatsResponse;
   computedAt: number;
 } | null> => {
   if (!redis) return null;
   await ensureConnected();
-  const cached = await redis.get(HOME_STATS_CACHE_KEY);
+  const cached = await redis.get(`${HOME_STATS_CACHE_KEY}:${locale}`);
   if (!cached) return null;
   try {
     const payload = JSON.parse(cached) as CachedHomeStats;

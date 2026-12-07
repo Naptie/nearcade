@@ -15,7 +15,7 @@ import { convertToMapProfile } from '$lib/utils/geo.server';
 const MAX_IDS_PER_REQUEST = 200;
 const MAX_TITLE_IDS = 50;
 
-const CACHE_CONTROL = 'public, max-age=120, stale-while-revalidate=600';
+const CACHE_CONTROL = 'private, no-cache';
 
 /** The comma separated list of game title IDs the globe filters on. */
 const parseTitleIds = (raw: string | undefined): number[] =>

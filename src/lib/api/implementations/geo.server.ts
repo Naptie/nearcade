@@ -327,7 +327,7 @@ export const geoImplementation = {
       error(503, 'The location service has no map source configured for this point.');
     }
 
-    const { body, cacheControl } = await fetchUnifiedGeoStyle(styleUrl);
+    const { body } = await fetchUnifiedGeoStyle(styleUrl);
     let style: Record<string, unknown>;
     try {
       style = JSON.parse(body) as Record<string, unknown>;
@@ -357,7 +357,7 @@ export const geoImplementation = {
       }
     }
 
-    context.resHeaders?.set('Cache-Control', cacheControl ?? 'private, max-age=300');
+    context.resHeaders?.set('Cache-Control', 'private, no-store');
     return { profile, style };
   }),
 
@@ -381,7 +381,7 @@ export const geoImplementation = {
       ...(travelMode ? { travelMode } : {})
     });
 
-    context.resHeaders?.set('Cache-Control', 'public, max-age=300');
+    context.resHeaders?.set('Cache-Control', 'private, no-cache');
     return {
       success: true as const,
       universal: response.universal,

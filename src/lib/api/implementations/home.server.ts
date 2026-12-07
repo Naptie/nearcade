@@ -5,6 +5,7 @@ import { rethrowApiError } from '../errors';
 import { toPlainWire } from '../wire.server';
 import mongo from '$lib/db/index.server';
 import { m } from '$lib/paraglide/messages';
+import { getLocale } from '$lib/paraglide/runtime';
 import { shopChangelogListResponseSchema } from '$lib/schemas/shops';
 import {
   computeHomeStats,
@@ -16,18 +17,19 @@ import { getRecentShopChangelogEntries } from '$lib/utils/shops/changelog.server
 
 // Avoid stampeding the expensive aggregation when many requests hit an
 // expired cache simultaneously — only one background recompute at a time.
-let recomputeInFlight: Promise<void> | null = null;
+const recomputesInFlight = new Set<string>();
 
-const refreshCacheInBackground = () => {
-  if (recomputeInFlight) return;
-  recomputeInFlight = (async () => {
+const refreshCacheInBackground = (locale: string) => {
+  if (recomputesInFlight.has(locale)) return;
+  recomputesInFlight.add(locale);
+  void (async () => {
     try {
-      const stats = await computeHomeStats(mongo);
-      await writeHomeStatsCache(stats);
+      const stats = await computeHomeStats(mongo, locale);
+      await writeHomeStatsCache(stats, locale);
     } catch (err) {
       console.error('Error refreshing home stats cache:', err);
     } finally {
-      recomputeInFlight = null;
+      recomputesInFlight.delete(locale);
     }
   })();
 };
@@ -62,7 +64,7 @@ export const homeImplementation = {
         totalPages: Math.ceil(total / limit)
       });
 
-      context.resHeaders?.set('Cache-Control', 'public, max-age=30');
+      context.resHeaders?.set('Cache-Control', 'private, no-cache');
       return response;
     } catch (err) {
       rethrowApiError(err, m.failed_to_fetch_changelog_entries());
@@ -71,30 +73,31 @@ export const homeImplementation = {
 
   stats: impl.stats.handler(async ({ context }) => {
     try {
+      const locale = getLocale();
       // Serve stale-while-revalidate: any cached payload (fresh or stale) is
       // returned immediately; a stale one triggers a background recompute.
-      const cached = await readHomeStatsCache();
+      const cached = await readHomeStatsCache(locale);
       if (cached) {
         const { stats, computedAt } = cached;
         const isStale = Date.now() - computedAt > HOME_STATS_FRESH_TTL_SECONDS * 1000;
         if (isStale) {
           // Stale — refresh in the background, don't block the response.
-          refreshCacheInBackground();
+          refreshCacheInBackground(locale);
         }
-        context.resHeaders?.set('Cache-Control', 'public, max-age=60');
+        context.resHeaders?.set('Cache-Control', 'private, no-cache');
         return stats;
       }
       // No usable cache at all — compute synchronously and store it below.
 
-      const stats = await computeHomeStats(mongo);
+      const stats = await computeHomeStats(mongo, locale);
 
       try {
-        await writeHomeStatsCache(stats);
+        await writeHomeStatsCache(stats, locale);
       } catch (cacheError) {
         console.error('Error writing home stats cache:', cacheError);
       }
 
-      context.resHeaders?.set('Cache-Control', 'public, max-age=60');
+      context.resHeaders?.set('Cache-Control', 'private, no-cache');
       return stats;
     } catch (err) {
       rethrowApiError(err, m.internal_server_error());

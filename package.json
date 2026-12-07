@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "build": "tsx ./scripts/generate-api-reference.ts && vite build",
+    "build": "vite build",
     "cf-deploy": "pnpm run build && wrangler deploy",
     "cf-typegen": "wrangler types ./src/worker-configuration.d.ts",
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
