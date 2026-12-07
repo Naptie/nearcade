@@ -519,10 +519,6 @@ importers:
       zod-openapi:
         specifier: ^5.4.6
         version: 5.4.6(zod@4.4.3)
-    optionalDependencies:
-      unified-geo-client:
-        specifier: github:Naptie/unified-geo#client
-        version: git+https://github.com/Naptie/unified-geo.git#cf74a2f2dca8c77aef8ab016ed4dccf3eb339bfb(@elysia/eden@1.4.10(elysia@1.4.29(@sinclair/typebox@0.34.52)(exact-mirror@1.0.0)(file-type@22.0.1(supports-color@10.2.2))(openapi-types@12.1.3)(typescript@6.0.3)))(elysia@1.4.29(@sinclair/typebox@0.34.52)(exact-mirror@1.0.0)(file-type@22.0.1(supports-color@10.2.2))(openapi-types@12.1.3)(typescript@6.0.3))(maplibre-gl@6.10.0)
 
 packages:
 
@@ -6417,14 +6413,6 @@ packages:
   unicode-trie@2.0.0:
     resolution: {integrity: sha512-x7bc76x0bm4prf1VLg79uhAzKw8DVboClSN5VxJuQ+LKDOVEW9CdH+VY7SP+vX7xCYQqzzgQpFqz15zeLvAtZQ==}
 
-  unified-geo-client@git+https://github.com/Naptie/unified-geo.git#cf74a2f2dca8c77aef8ab016ed4dccf3eb339bfb:
-    resolution: {commit: cf74a2f2dca8c77aef8ab016ed4dccf3eb339bfb, repo: https://github.com/Naptie/unified-geo.git, type: git}
-    version: 0.0.0
-    peerDependencies:
-      '@elysia/eden': '>=1.0.0'
-      elysia: '>=1.0.0'
-      maplibre-gl: '>=3.0.0'
-
   unified-mail-client@https://codeload.github.com/Naptie/unified-mail/tar.gz/1814d2fc956a45426c37512b6d82ac2dd1f1a3d1:
     resolution: {gitHosted: true, integrity: sha512-JLONeM4mO6pDuWwZCS3G0iu1V7pujEieQ2NpdWkrRipB9LokVFJGbf/rmOLfuVzCm7ialzRLc5pa9ibgVSjFLQ==, tarball: https://codeload.github.com/Naptie/unified-mail/tar.gz/1814d2fc956a45426c37512b6d82ac2dd1f1a3d1}
     version: 0.0.0
@@ -6640,13 +6628,13 @@ packages:
   webpack-virtual-modules@0.6.2:
     resolution: {integrity: sha512-66/V2i5hQanC51vBQKPH4aI8NMAcBW59FVBs+rC7eGHupMyfn34q7rZIE+ETlJ+XTevqfUhVVBgSUNSW2flEUQ==}
 
-  websocket-driver@0.7.5:
-    resolution: {integrity: sha512-ZL2+3c7kMBdIRCMz6l8jQMHyGVxj+UL+xVk74Ombiciboca8rHa15L86B19E5oh1pL9Ii/uj54gtsIrZGMo6zA==}
-    engines: {node: '>=0.8.0'}
+  websocket-driver@0.8.3:
+    resolution: {integrity: sha512-p8+UX0d2H+gKfbaHOhr201sNQ/+vmkCULSGqRJp5pOxzOG8KKGnbuzqDuhoPqnKNC/vgM1c0COdMKSTjasDNpA==}
+    engines: {node: '>=0.10.0'}
 
-  websocket-extensions@0.1.4:
-    resolution: {integrity: sha512-OqedPIGOfsDlo31UNwYbCFMSaO9m9G/0faIHj5/dZFDMFqPTcx6UwqyOy3COEaEOg/9VsGIpdqn62W5KhoKSpg==}
-    engines: {node: '>=0.8.0'}
+  websocket-extensions@0.3.0:
+    resolution: {integrity: sha512-BPYQfFy0QTIibncavBZWTnHn1SpJzq1f+2u6qPN6SnoaTwKNV5U/PKhgddcmGdPZuPnXXw41AYi0u8BqOkbEbA==}
+    engines: {node: '>=0.10.0'}
 
   whatwg-url@14.2.0:
     resolution: {integrity: sha512-De72GdQZzNTUBBChsXueQUnPKDkg/5A5zp7pFDuQAj5UFoENpiACU0wlCvzpAGnTkj++ihpKwKyYewn/XNUbKw==}
@@ -11247,7 +11235,7 @@ snapshots:
 
   faye-websocket@0.11.4:
     dependencies:
-      websocket-driver: 0.7.5
+      websocket-driver: 0.8.3
 
   fdir@6.5.0(picomatch@4.0.5):
     optionalDependencies:
@@ -13941,13 +13929,6 @@ snapshots:
       pako: 0.2.9
       tiny-inflate: 1.0.3
 
-  unified-geo-client@git+https://github.com/Naptie/unified-geo.git#cf74a2f2dca8c77aef8ab016ed4dccf3eb339bfb(@elysia/eden@1.4.10(elysia@1.4.29(@sinclair/typebox@0.34.52)(exact-mirror@1.0.0)(file-type@22.0.1(supports-color@10.2.2))(openapi-types@12.1.3)(typescript@6.0.3)))(elysia@1.4.29(@sinclair/typebox@0.34.52)(exact-mirror@1.0.0)(file-type@22.0.1(supports-color@10.2.2))(openapi-types@12.1.3)(typescript@6.0.3))(maplibre-gl@6.10.0):
-    dependencies:
-      '@elysia/eden': 1.4.10(elysia@1.4.29(@sinclair/typebox@0.34.52)(exact-mirror@1.0.0)(file-type@22.0.1(supports-color@10.2.2))(openapi-types@12.1.3)(typescript@6.0.3))
-      elysia: 1.4.29(@sinclair/typebox@0.34.52)(exact-mirror@1.0.0)(file-type@22.0.1(supports-color@10.2.2))(openapi-types@12.1.3)(typescript@6.0.3)
-      maplibre-gl: 6.10.0
-    optional: true
-
   unified-mail-client@https://codeload.github.com/Naptie/unified-mail/tar.gz/1814d2fc956a45426c37512b6d82ac2dd1f1a3d1(@elysia/eden@1.4.10(elysia@1.4.29(@sinclair/typebox@0.34.52)(exact-mirror@1.0.0)(file-type@22.0.1(supports-color@10.2.2))(openapi-types@12.1.3)(typescript@6.0.3)))(elysia@1.4.29(@sinclair/typebox@0.34.52)(exact-mirror@1.0.0)(file-type@22.0.1(supports-color@10.2.2))(openapi-types@12.1.3)(typescript@6.0.3)):
     dependencies:
       '@elysia/eden': 1.4.10(elysia@1.4.29(@sinclair/typebox@0.34.52)(exact-mirror@1.0.0)(file-type@22.0.1(supports-color@10.2.2))(openapi-types@12.1.3)(typescript@6.0.3))
@@ -14124,13 +14105,13 @@ snapshots:
 
   webpack-virtual-modules@0.6.2: {}
 
-  websocket-driver@0.7.5:
+  websocket-driver@0.8.3:
     dependencies:
       http-parser-js: 0.5.10
       safe-buffer: 5.2.1
-      websocket-extensions: 0.1.4
+      websocket-extensions: 0.3.0
 
-  websocket-extensions@0.1.4: {}
+  websocket-extensions@0.3.0: {}
 
   whatwg-url@14.2.0:
     dependencies:
