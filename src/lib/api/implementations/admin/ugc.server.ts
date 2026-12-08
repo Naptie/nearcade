@@ -221,12 +221,12 @@ export const adminUgcImplementation = {
           if (!targets?.length) {
             apiError('BAD_REQUEST', m.invalid_request_body());
           }
-          const jobs: { hash: string; text: string }[] = [];
+          const jobs: { hash: string; text: string; type?: UgcEntryRecord['type'] }[] = [];
           const seen = new Set<string>();
           for (const row of rows) {
             if (row.auditStatus === 'removed' || seen.has(row.hash)) continue;
             seen.add(row.hash);
-            jobs.push({ hash: row.hash, text: row.rawText ?? row.text });
+            jobs.push({ hash: row.hash, text: row.rawText ?? row.text, type: row.type });
           }
           if (jobs.length > 0) {
             affected = await dispatchUgcTranslationJobs(jobs, targets, { force: Boolean(force) });

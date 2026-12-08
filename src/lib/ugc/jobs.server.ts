@@ -394,8 +394,18 @@ export const dispatchUgcTranslationJobs = async (
  */
 const TRANSLATION_BATCH_MAX_ITEMS = 20;
 const TRANSLATION_BATCH_MAX_CHUNKS = 16;
+/**
+ * Entity-enriched jobs (`shop_name` / `shop_address`) may trigger up to one
+ * Wikipedia lookup per distinct job inside the Worker (budgeted at <=6 per
+ * invocation). Capping entity jobs per batch ensures every unknown mall gets
+ * its lookup without bumping into Cloudflare's 50-subrequest limit.
+ */
+const TRANSLATION_ENTITY_BATCH_MAX_JOBS = 6;
 const TRANSLATION_OVERSIZE_CHARS = 900;
 const TRANSLATION_FREE_CHUNK_CHARS = 450;
+
+const isEntityLookupType = (type?: UgcContentType): boolean =>
+  type === 'shop_name' || type === 'shop_address';
 
 const estimateFreeChunks = (text: string): number =>
   Math.max(1, Math.ceil(text.length / TRANSLATION_FREE_CHUNK_CHARS));
@@ -614,6 +624,7 @@ export const processUgcTranslationJobs = async (maxBatches = 20): Promise<number
       const batch: PlannedJob[] = [];
       let totalItems = 0;
       let totalChunks = 0;
+      let entityJobs = 0;
 
       for (let i = 0; i < parsedJobs.length; i++) {
         const job = parsedJobs[i];
@@ -626,6 +637,7 @@ export const processUgcTranslationJobs = async (maxBatches = 20): Promise<number
         }
 
         const isIsolated = job.text.length > TRANSLATION_OVERSIZE_CHARS || (job.attempts ?? 0) > 0;
+        const isEntityJob = isEntityLookupType(job.type);
         const jobItems = missingTargets.length;
         const jobChunks = estimateFreeChunks(job.text) * jobItems;
 
@@ -634,13 +646,15 @@ export const processUgcTranslationJobs = async (maxBatches = 20): Promise<number
           batch.push({ job, missingTargets });
           totalItems += jobItems;
           totalChunks += jobChunks;
+          if (isEntityJob) entityJobs++;
           break;
         }
 
         if (
           batch.some((entry) => entry.missingTargets.length > 0) &&
           (totalItems + jobItems > TRANSLATION_BATCH_MAX_ITEMS ||
-            totalChunks + jobChunks > TRANSLATION_BATCH_MAX_CHUNKS)
+            totalChunks + jobChunks > TRANSLATION_BATCH_MAX_CHUNKS ||
+            (isEntityJob && entityJobs + 1 > TRANSLATION_ENTITY_BATCH_MAX_JOBS))
         ) {
           break;
         }
@@ -648,6 +662,7 @@ export const processUgcTranslationJobs = async (maxBatches = 20): Promise<number
         batch.push({ job, missingTargets });
         totalItems += jobItems;
         totalChunks += jobChunks;
+        if (isEntityJob) entityJobs++;
       }
 
       const takeCount = batch.length;
