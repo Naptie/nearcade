@@ -452,10 +452,14 @@ export const adminContract = {
       z.object({
         audit: z.object({
           queued: z.number(),
+          /** Seconds to drain at the recent average rate; null when unknown. */
+          etaSeconds: z.number().nullable(),
           items: z.array(ugcAuditQueueItemSchema)
         }),
         translation: z.object({
           queued: z.number(),
+          /** Seconds to drain at the recent average rate; null when unknown. */
+          etaSeconds: z.number().nullable(),
           items: z.array(ugcTranslationQueueItemSchema)
         })
       })

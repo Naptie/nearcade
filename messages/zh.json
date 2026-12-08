@@ -118,21 +118,6 @@
   "admin_data_update_campus_rankings": "高校排行榜更新",
   "admin_data_update_campus_rankings_description": "重建所有校区的缓存排行榜和名次信息。",
   "admin_data_update_duration": "耗时",
-  "admin_data_update_duration_value": [
-    {
-      "declarations": ["input hours", "input minutes", "input seconds"],
-      "selectors": ["hours", "minutes", "seconds"],
-      "match": {
-        "hours=0,minutes=0,seconds=*": "{seconds} 秒",
-        "hours=0,minutes=*,seconds=0": "{minutes} 分钟",
-        "hours=0,minutes=*,seconds=*": "{minutes} 分 {seconds} 秒",
-        "hours=*,minutes=0,seconds=0": "{hours} 小时",
-        "hours=*,minutes=0,seconds=*": "{hours} 时 {seconds} 秒",
-        "hours=*,minutes=*,seconds=0": "{hours} 时 {minutes} 分",
-        "hours=*,minutes=*,seconds=*": "{hours} 时 {minutes} 分 {seconds} 秒"
-      }
-    }
-  ],
   "admin_data_update_home_stats": "主页统计刷新",
   "admin_data_update_home_stats_description": "重新计算站点总数与主页排行榜预览，并重写 Redis 缓存。",
   "admin_data_update_last_finished": "上次完成",
@@ -360,6 +345,7 @@
   "admin_ugc_jobs_attempts": "重试 {count}",
   "admin_ugc_jobs_audit_queue": "审核队列",
   "admin_ugc_jobs_empty": "当前没有待处理任务。",
+  "admin_ugc_jobs_eta": "预计剩余 {duration}",
   "admin_ugc_jobs_next": "下一个",
   "admin_ugc_jobs_title": "进行中的 UGC 任务",
   "admin_ugc_jobs_translation_queue": "翻译队列",
@@ -811,6 +797,21 @@
   "downvote": "踩",
   "driving": "驾车",
   "drop_file_here": "将文件拖放到此处",
+  "duration_value": [
+    {
+      "declarations": ["input hours", "input minutes", "input seconds"],
+      "selectors": ["hours", "minutes", "seconds"],
+      "match": {
+        "hours=0,minutes=0,seconds=*": "{seconds} 秒",
+        "hours=0,minutes=*,seconds=0": "{minutes} 分钟",
+        "hours=0,minutes=*,seconds=*": "{minutes} 分 {seconds} 秒",
+        "hours=*,minutes=0,seconds=0": "{hours} 小时",
+        "hours=*,minutes=0,seconds=*": "{hours} 时 {seconds} 秒",
+        "hours=*,minutes=*,seconds=0": "{hours} 时 {minutes} 分",
+        "hours=*,minutes=*,seconds=*": "{hours} 时 {minutes} 分 {seconds} 秒"
+      }
+    }
+  ],
   "dx_rating": "DX 评分",
   "edit": "编辑",
   "edit_campus_info": "编辑校区信息",

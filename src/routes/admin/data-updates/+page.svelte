@@ -215,7 +215,7 @@
     const hours = Math.floor(totalSeconds / 3600);
     const minutes = Math.floor((totalSeconds % 3600) / 60);
     const seconds = totalSeconds % 60;
-    return m.admin_data_update_duration_value({
+    return m.duration_value({
       hours: hours.toString(),
       minutes: minutes.toString(),
       seconds: seconds.toString()

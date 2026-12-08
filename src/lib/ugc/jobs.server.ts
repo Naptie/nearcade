@@ -40,6 +40,77 @@ import mongo from '$lib/db/index.server';
 /** Durable translation job queue key (shared with the admin jobs monitor). */
 export const TRANSLATION_JOB_LIST_KEY = 'nearcade:ugc:jobs';
 
+// ── Throughput tracking (drives the admin queue ETA) ────────────────────────
+
+export type UgcQueueName = 'audit' | 'translation';
+const THROUGHPUT_KEY = (queue: UgcQueueName) => `nearcade:ugc:throughput:${queue}`;
+/** Sliding window over which the average processing rate is measured. */
+const THROUGHPUT_WINDOW_MS = 5 * 60_000;
+/** Lower bound on the observed span so a single early batch can't blow up the rate. */
+const THROUGHPUT_MIN_SPAN_MS = 30_000;
+
+/** Record that `count` jobs just left `queue` after being fully processed. */
+const recordUgcThroughput = async (queue: UgcQueueName, count: number): Promise<void> => {
+  if (count <= 0) return;
+  try {
+    const key = THROUGHPUT_KEY(queue);
+    const now = Date.now();
+    await redis
+      .multi()
+      .zAdd(key, { score: now, value: `${now}:${count}:${Math.random().toString(36).slice(2, 8)}` })
+      .zRemRangeByScore(key, 0, now - THROUGHPUT_WINDOW_MS)
+      .pExpire(key, THROUGHPUT_WINDOW_MS * 2)
+      .exec();
+  } catch (err) {
+    console.error('[UGCJobs] Failed to record throughput:', err);
+  }
+};
+
+/**
+ * Estimated seconds to drain `queued` jobs at the average rate measured over
+ * the recent window. `0` for an empty queue; `null` when there is a backlog
+ * but no completions to extrapolate from.
+ */
+export const getUgcQueueEtaSeconds = async (
+  queue: UgcQueueName,
+  queued: number
+): Promise<number | null> => {
+  if (queued <= 0) return 0;
+  try {
+    await ensureConnected();
+    const now = Date.now();
+    const windowStart = now - THROUGHPUT_WINDOW_MS;
+    const events = await redis.zRangeWithScores(THROUGHPUT_KEY(queue), windowStart, '+inf', {
+      BY: 'SCORE'
+    });
+    if (events.length === 0) return null;
+    const counts = events.map((event) => Number(event.value.split(':')[1]) || 0);
+    const first = events[0].score;
+    const last = events[events.length - 1].score;
+    let drainSeconds: number;
+    if (events.length >= 2 && last > first) {
+      // Rate is measured strictly between completions (the first event only
+      // marks the start), so idle time since the last batch can't dilute it.
+      let completed = 0;
+      for (let i = 1; i < counts.length; i++) completed += counts[i];
+      if (completed <= 0) return null;
+      drainSeconds = queued / (completed / ((last - first) / 1000));
+    } else {
+      // Single batch so far: fall back to the batch size over the observed span.
+      const span = Math.max(now - first, THROUGHPUT_MIN_SPAN_MS);
+      if (counts[0] <= 0) return null;
+      drainSeconds = queued / (counts[0] / (span / 1000));
+    }
+    // The queue only shrinks when a batch lands, so the raw estimate is flat
+    // between batches. Count down from the last completion for a steady tick.
+    const sinceLast = (now - last) / 1000;
+    return Math.max(1, Math.ceil(drainSeconds - sinceLast));
+  } catch (err) {
+    console.error('[UGCJobs] Failed to compute ETA:', err);
+    return null;
+  }
+};
+
 interface TranslationJob {
   /** Content hash of the source text. */
   hash: string;
@@ -593,6 +664,7 @@ export const processUgcTranslationJobs = async (maxBatches = 20): Promise<number
       try {
         await runUgcTranslationBatch(batch);
         await redis.lTrim(TRANSLATION_JOB_LIST_KEY, takeCount, -1);
+        await recordUgcThroughput('translation', takeCount);
         processed += takeCount;
         inspected += takeCount;
       } catch (batchErr) {
@@ -618,6 +690,7 @@ export const processUgcTranslationJobs = async (maxBatches = 20): Promise<number
           try {
             await runUgcTranslationBatch([entry]);
             await redis.lPop(TRANSLATION_JOB_LIST_KEY);
+            await recordUgcThroughput('translation', 1);
             processed++;
           } catch (itemErr) {
             await failHeadTranslationJob(entry.job, itemErr);
@@ -710,6 +783,7 @@ export const processUgcAuditJobs = async (limit = AUDIT_JOB_BATCH): Promise<numb
         try {
           console.log(`[UGCAudit] batch type=${typeKey || '-'} n=${chunk.length}`);
           await runUgcAuditJobs(chunk);
+          await recordUgcThroughput('audit', chunk.length);
           processed += chunk.length;
         } catch (err) {
           console.error(`[UGCAudit] Batch failed (type=${typeKey}); returning to tail:`, err);

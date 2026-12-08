@@ -20,7 +20,12 @@ import {
 } from '$lib/ugc/audit.server';
 import { ugcAdminFilter, ugcEntriesCollection } from '$lib/ugc/entries.server';
 import { enforceUgcEntry, enforceUgcHash, restoreUgcEntries } from '$lib/ugc/enforcement.server';
-import { dispatchUgcTranslationJobs, TRANSLATION_JOB_LIST_KEY } from '$lib/ugc/jobs.server';
+import {
+  dispatchUgcTranslationJobs,
+  getUgcQueueEtaSeconds,
+  TRANSLATION_JOB_LIST_KEY,
+  type UgcQueueName
+} from '$lib/ugc/jobs.server';
 import { ugcTypeKind, type UgcEntryRecord, type UgcKind } from '$lib/ugc/types';
 import { adminContract } from '../../contracts/admin';
 import type { ApiContext } from '../../context';
@@ -52,8 +57,12 @@ const snippet = (value: unknown): string => {
   return value.length > TEXT_SNIPPET ? `${value.slice(0, TEXT_SNIPPET)}…` : value;
 };
 
-const readQueue = async <T>(key: string, parse: (raw: Record<string, unknown>) => T) => {
-  const empty = { queued: 0, items: [] as T[] };
+const readQueue = async <T>(
+  name: UgcQueueName,
+  key: string,
+  parse: (raw: Record<string, unknown>) => T
+) => {
+  const empty = { queued: 0, etaSeconds: null as number | null, items: [] as T[] };
   try {
     await ensureConnected();
     const queued = await redis.lLen(key);
@@ -68,7 +77,7 @@ const readQueue = async <T>(key: string, parse: (raw: Record<string, unknown>) =
         // Malformed entry — skip in the monitor (the job loop purges them).
       }
     }
-    return { queued, items };
+    return { queued, etaSeconds: await getUgcQueueEtaSeconds(name, queued), items };
   } catch (err) {
     console.error('[UGCJobs] Queue read failed:', err);
     return empty;
@@ -350,21 +359,25 @@ export const adminUgcImplementation = {
 
   /** `GET /api/admin/ugc/jobs` */
   ugcJobs: impl.ugcJobs.use(siteAdmin).handler(async () => {
-    const audit = await readQueue<AuditQueueItem>(AUDIT_JOB_LIST_KEY, (raw) => ({
+    const audit = await readQueue<AuditQueueItem>('audit', AUDIT_JOB_LIST_KEY, (raw) => ({
       hash: String(raw.hash ?? ''),
       kind: String(raw.kind ?? ''),
       refId: String(raw.refId ?? ''),
       text: snippet(raw.text)
     }));
 
-    const translation = await readQueue<TranslationQueueItem>(TRANSLATION_JOB_LIST_KEY, (raw) => ({
-      hash: String(raw.hash ?? ''),
-      targets: Array.isArray(raw.targets)
-        ? (raw.targets as unknown[]).filter((t): t is string => typeof t === 'string')
-        : [],
-      text: snippet(raw.text),
-      ...(typeof raw.attempts === 'number' && raw.attempts > 0 ? { attempts: raw.attempts } : {})
-    }));
+    const translation = await readQueue<TranslationQueueItem>(
+      'translation',
+      TRANSLATION_JOB_LIST_KEY,
+      (raw) => ({
+        hash: String(raw.hash ?? ''),
+        targets: Array.isArray(raw.targets)
+          ? (raw.targets as unknown[]).filter((t): t is string => typeof t === 'string')
+          : [],
+        text: snippet(raw.text),
+        ...(typeof raw.attempts === 'number' && raw.attempts > 0 ? { attempts: raw.attempts } : {})
+      })
+    );
 
     return { audit, translation };
   })

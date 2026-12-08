@@ -214,6 +214,7 @@
 
   interface JobsQueue {
     queued: number;
+    etaSeconds: number | null;
     items: { hash: string; text: string; [key: string]: unknown }[];
   }
   interface JobsData {
@@ -249,6 +250,18 @@
       jobsData = null;
       jobsTotal = 0;
     }
+  };
+
+  const formatEta = (etaSeconds: number | null): string | null => {
+    if (!etaSeconds || etaSeconds <= 0) return null;
+    const total = Math.round(etaSeconds);
+    return m.admin_ugc_jobs_eta({
+      duration: m.duration_value({
+        hours: Math.floor(total / 3600).toString(),
+        minutes: Math.floor((total % 3600) / 60).toString(),
+        seconds: (total % 60).toString()
+      })
+    });
   };
 
   const closeJobs = () => {
@@ -529,7 +542,14 @@
                 {m.admin_ugc_jobs_audit_queue()}
               </h4>
             </div>
-            <span class="badge badge-error badge-soft badge-sm">{jobsData.audit.queued}</span>
+            <div class="flex items-center gap-2">
+              {#if formatEta(jobsData.audit.etaSeconds)}
+                <span class="text-base-content/60 text-xs"
+                  >{formatEta(jobsData.audit.etaSeconds)}</span
+                >
+              {/if}
+              <span class="badge badge-error badge-soft badge-sm">{jobsData.audit.queued}</span>
+            </div>
           </div>
           {#if jobsData.audit.items.length === 0}
             <p class="text-base-content/50 px-4 py-5 text-center text-sm">
@@ -578,7 +598,15 @@
                 {m.admin_ugc_jobs_translation_queue()}
               </h4>
             </div>
-            <span class="badge badge-info badge-soft badge-sm">{jobsData.translation.queued}</span>
+            <div class="flex items-center gap-2">
+              {#if formatEta(jobsData.translation.etaSeconds)}
+                <span class="text-base-content/60 text-xs"
+                  >{formatEta(jobsData.translation.etaSeconds)}</span
+                >
+              {/if}
+              <span class="badge badge-info badge-soft badge-sm">{jobsData.translation.queued}</span
+              >
+            </div>
           </div>
           {#if jobsData.translation.items.length === 0}
             <p class="text-base-content/50 px-4 py-5 text-center text-sm">
