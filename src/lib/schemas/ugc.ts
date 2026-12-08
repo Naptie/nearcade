@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { bilingual } from './common';
-import { UGC_TRANSLATION_FIELDS } from '$lib/ugc/types';
+import { UGC_LOCALES, UGC_TRANSLATION_FIELDS } from '$lib/ugc/types';
 
 export const ugcLocaleSchema = z
   .enum(['en', 'zh', 'ja'])
@@ -59,12 +59,21 @@ export const ugcTranslationsResponseSchema = z.object({
         '命中缓存的译文，按请求中的哈希索引；缺失的哈希不会出现，调用方应继续展示原文。',
         'Cached translations keyed by the requested hashes. Missing hashes are omitted — keep rendering the original text for those.'
       )
+    ),
+  pending: z
+    .array(z.string().regex(/^[0-9a-f]{64}$/))
+    .describe(
+      bilingual(
+        '尚无译文但已在后台翻译队列中的哈希；仅这些值得继续轮询，其余缺失的哈希不会再有译文。',
+        'Requested hashes without a translation yet that are queued for background translation. Only these are worth polling; other missing hashes will not get one.'
+      )
     )
 });
 
 export const ugcEntryActionSchema = z
   .enum([
     'dispatch_audit',
+    'dispatch_translate',
     'mark_pass',
     'flag_review',
     'remove',
@@ -74,8 +83,8 @@ export const ugcEntryActionSchema = z
   ])
   .describe(
     bilingual(
-      '批量操作：dispatch_audit 重新送审，mark_pass 将该内容哈希对应的全部条目人工通过，flag_review 标记待复核，remove 删除所选单个条目（含其所属内容），remove_all 删除与所选内容哈希相同的全部条目，edit_meta 编辑人工复核原因/评分（独立于审核动作），restore 恢复被移除的内容（清除缓存判词并回写未被后续编辑覆盖的字段）。',
-      'Batch action: dispatch_audit re-queues an LLM audit, mark_pass manually passes every occurrence carrying the selected content hashes, flag_review marks them for review, remove removes the selected occurrence(s) only, remove_all removes every occurrence carrying the selected content hashes, edit_meta edits the manual review reason/score (independent of audit actions), restore un-removes content (clears the cached verdict and re-writes fields not overwritten by later edits).'
+      '批量操作：dispatch_audit 重新送审，dispatch_translate 主动入队翻译至指定目标语言，mark_pass 将该内容哈希对应的全部条目人工通过，flag_review 标记待复核，remove 删除所选单个条目（含其所属内容），remove_all 删除与所选内容哈希相同的全部条目，edit_meta 编辑人工复核原因/评分（独立于审核动作），restore 恢复被移除的内容（清除缓存判词并回写未被后续编辑覆盖的字段）。',
+      'Batch action: dispatch_audit re-queues an LLM audit, dispatch_translate proactively queues translation into selected target locales, mark_pass manually passes every occurrence carrying the selected content hashes, flag_review marks them for review, remove removes the selected occurrence(s) only, remove_all removes every occurrence carrying the selected content hashes, edit_meta edits the manual review reason/score (independent of audit actions), restore un-removes content (clears the cached verdict and re-writes fields not overwritten by later edits).'
     )
   );
 
@@ -83,8 +92,8 @@ export const ugcEntryActionRequestSchema = z.object({
   action: ugcEntryActionSchema,
   /**
    * Content hashes — the hash-centered scope. mark_pass / flag_review /
-   * dispatch_audit / remove_all / edit_meta act on EVERY occurrence carrying
-   * these hashes. Mutually exclusive with `ids` / `all`.
+   * dispatch_audit / dispatch_translate / remove_all / edit_meta act on EVERY
+   * occurrence carrying these hashes. Mutually exclusive with `ids` / `all`.
    */
   hashes: z.array(ugcTranslationHashSchema).max(500).optional(),
   /** Occurrence ids (`${type}:${refId}[:${key}]`) — for `remove` (this row). */
@@ -95,10 +104,28 @@ export const ugcEntryActionRequestSchema = z.object({
     .object({
       type: z.string().optional(),
       status: z.string().optional(),
+      translationStatus: z.string().optional(),
       search: z.string().optional()
     })
     .optional()
     .describe(bilingual('与列表页一致的筛选条件。', 'Filters mirroring the list page.')),
+  /** Target locales for `dispatch_translate`. */
+  targets: z
+    .array(ugcLocaleSchema)
+    .min(1)
+    .max(UGC_LOCALES.length)
+    .optional()
+    .describe(bilingual('主动翻译的目标语言列表。', 'Target locales for proactive translation.')),
+  /** With `dispatch_translate`: invalidate existing cache before re-queuing. */
+  force: z
+    .boolean()
+    .optional()
+    .describe(
+      bilingual(
+        '主动翻译时是否覆盖已有缓存重新翻译。',
+        'Whether to invalidate existing cached translations before re-queuing.'
+      )
+    ),
   /**
    * Manual review reason — used by `edit_meta` (set; omit `unset` to clear)
    * and as the notification reason override for `remove` / `remove_all`.

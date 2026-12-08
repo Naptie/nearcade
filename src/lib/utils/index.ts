@@ -1235,8 +1235,6 @@ export const formatShopAddress = (
       detailed?: string;
       region?: string[] | AddressRegionEntry[];
     };
-    /** AI-translated detailed address, attached by the shops loaders. */
-    _t?: { shop_address?: Partial<Record<'en' | 'zh' | 'ja', string>> };
   },
   detailed = false,
   locale: string = getLocale()
@@ -1245,8 +1243,7 @@ export const formatShopAddress = (
   const region = shop.address.region; // always from original, never from highlight
   const general = address.general; // may be highlighted
   const addressParts = getDisplayAddressParts({ general, region });
-  const detailedAddress =
-    shop._t?.shop_address?.[locale as 'en' | 'zh' | 'ja'] ?? address.detailed ?? '';
+  const detailedAddress = address.detailed ?? '';
 
   if (addressParts.length === 0) return '';
   const formatted = formatAddressParts(addressParts, locale);
@@ -1697,3 +1694,12 @@ export const protect = (user: User | PublicUser | undefined): PublicUser | undef
   }
   return protectedUser;
 };
+
+/** Escape text for safe interpolation into an `{@html}` string. */
+export const escapeHtml = (value: string): string =>
+  value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');

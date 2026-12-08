@@ -51,14 +51,14 @@ export type UgcContentType = (typeof UGC_CONTENT_TYPES)[number];
 
 /**
  * Auto-translation opt-in fields. Intentionally a *subset* of the canonical
- * content-type list: `user_name` / `user_display_name` are auditable UGC but
- * must never be machine-translated (handles and display names stay verbatim).
+ * content-type list: `user_name` / `user_display_name` / `game_name` are
+ * auditable UGC but must never be machine-translated — handles, display
+ * names and game titles are brand names that stay verbatim.
  */
 export const UGC_TRANSLATION_FIELDS = [
   'shop_name',
   'shop_address',
   'shop_description',
-  'game_name',
   'game_version',
   'game_cost',
   'game_description',
@@ -140,7 +140,8 @@ export interface UgcTranslationGroup {
 export const UGC_TRANSLATION_GROUPS: readonly UgcTranslationGroup[] = [
   { id: 'shop_name', types: ['shop_name'] },
   { id: 'shop_address', types: ['shop_address'] },
-  { id: 'game_name', types: ['game_name'] },
+  // game_name deliberately absent: game titles are brand names (maimai DX,
+  // CHUNITHM…) and machine translation mangles them — they render verbatim.
   { id: 'game_version', types: ['game_version'] },
   {
     id: 'description',
@@ -197,11 +198,27 @@ export type WithUgcTranslations = {
   _t?: UgcTranslationMap;
 };
 
+/**
+ * Typed reader for the `_t` attachments `withUgcTranslations` merges onto
+ * documents. Lives here (dependency-free) so universal components can read
+ * attachments without touching server-only modules.
+ */
+export const getUgcTranslation = <T extends WithUgcTranslations>(
+  item: T,
+  field: string,
+  lang: string
+): string | undefined => {
+  if (!(UGC_LOCALES as readonly string[]).includes(lang)) return undefined;
+  return item._t?.[field]?.[lang as UgcLocale];
+};
+
 export interface UgcTranslationRecord {
   /** `${sourceHash}:${targetLang}` */
   _id: string;
   hash: string;
   lang: UgcLocale;
+  /** Detected ISO 639-1 source language code reported by the Worker, or `'und'`. */
+  sourceLang?: string;
   /**
    * Translated text, or the empty string for a *negative cache entry*:
    * the Worker judged the text identical to its target language (or
@@ -211,6 +228,8 @@ export interface UgcTranslationRecord {
    */
   text: string;
   model: string;
+  /** Specific self-hosted instance name reported by the Worker at translation time. */
+  backendLabel?: string;
   createdAt: Date;
   /** `$set` by `persistUgcTranslation` on every write. */
   updatedAt: Date;
@@ -348,6 +367,26 @@ export interface UgcHashSummary {
   authorName?: string | null;
 }
 
+/** Translation status filter values for the admin UGC list. */
+export const UGC_TRANSLATION_STATUS_FILTERS = [
+  'all',
+  'untranslated',
+  'partial',
+  'translated',
+  'queued'
+] as const;
+export type UgcTranslationStatusFilter = (typeof UGC_TRANSLATION_STATUS_FILTERS)[number];
+
+/** Per-locale translation state shown on admin UGC hash list cards. */
+export type UgcHashTranslationLocaleState = 'translated' | 'skipped' | 'queued';
+
+export interface UgcHashTranslationSummary {
+  /** Detected ISO 639-1 source language code (from any cached translation row), if known. */
+  sourceLang?: string | null;
+  /** Known per-target states; absent locales have not been translated yet. */
+  locales: Partial<Record<UgcLocale, UgcHashTranslationLocaleState>>;
+}
+
 /**
  * Unified UGC manager feed — hash-centered. Every list item is ONE content
  * hash: identical text anywhere on the site (duplicated shops, games,
@@ -366,6 +405,8 @@ export interface UgcHashListItem extends UgcHashSummary {
    * admins jump to the shop/comment/post without opening the details page.
    */
   sourceHref?: string | null;
+  /** Cached/queued translation coverage across site locales. */
+  translation?: UgcHashTranslationSummary;
 }
 
 export const presentStatuses = (item: UgcHashSummary): UgcEntryAuditStatus[] =>

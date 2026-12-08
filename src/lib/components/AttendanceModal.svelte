@@ -1,4 +1,5 @@
 <script lang="ts">
+  import T from '$lib/ugc/components/T.svelte';
   import { m } from '$lib/paraglide/messages';
   import { GAME_TITLES } from '$lib/constants';
   import { formatDateTime, formatTime, getGameName, getShopOpeningHours } from '$lib/utils';
@@ -114,7 +115,10 @@
                   {game.name}
                 </div>
                 <div class="text-base-content/60 text-sm">
-                  {getGameName(gameInfo?.key) || game.name} · {game.version} · {m.machines({
+                  {getGameName(gameInfo?.key) || game.name} · <T
+                    text={game.version}
+                    field="game_version"
+                  /> · {m.machines({
                     count: game.quantity
                   })}
                 </div>

@@ -504,17 +504,13 @@
                   {m.school_introduction()}
                 </div>
                 <div class="text-sm leading-relaxed wrap-break-word">
-                  {#if universityDataResolved?.university._t?.organization_description?.[getLocale()]}
-                    <T
-                      text={universityDataResolved.university.description}
-                      field="organization_description"
-                      translation={universityDataResolved.university._t?.organization_description?.[
-                        getLocale()
-                      ]}
-                    />
-                  {:else}
-                    {universityDataResolved?.university.description}
-                  {/if}
+                  <T
+                    text={universityDataResolved.university.description}
+                    field="organization_description"
+                    translation={universityDataResolved.university._t?.organization_description?.[
+                      getLocale()
+                    ]}
+                  />
                 </div>
               </div>
               <div class="divider my-2"></div>
@@ -782,7 +778,7 @@
                             </span>
                             {#if club.description}
                               <span class="line-clamp-1 text-sm opacity-60">
-                                {club.description}
+                                <T text={club.description} field="organization_description" />
                               </span>
                             {/if}
                           </div>
@@ -861,7 +857,7 @@
                         >
                           <div class="flex-1">
                             <h4 class="group-hover:text-accent font-medium transition-colors">
-                              {shop.name}
+                              <T text={shop.name} field="shop_name" />
                             </h4>
                             {#if shop.games && shop.games.length > 0}
                               {@const aggregatedGames = aggregateGames(shop)}

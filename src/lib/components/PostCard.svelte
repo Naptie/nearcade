@@ -4,8 +4,6 @@
   import UserAvatar from './UserAvatar.svelte';
   import { formatDistanceToNow } from 'date-fns';
   import { resolve } from '$app/paths';
-  import { strip } from '$lib/utils/markdown';
-  import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
   import { getDisplayName, getFnsLocale } from '$lib/utils';
   import { getLocale } from '$lib/paraglide/runtime';
@@ -32,8 +30,6 @@
     unread = false,
     announcement = false
   }: Props = $props();
-
-  let content = $state('');
 
   let isAnnouncement = $derived(announcement);
   let netVotes = $derived(
@@ -63,12 +59,6 @@
         postId: post.id
       });
     }
-  });
-
-  onMount(() => {
-    strip(post.content).then((text) => {
-      content = text;
-    });
   });
 </script>
 
@@ -150,7 +140,7 @@
         <T text={post.title} field="post" translation={post._t?.post?.[getLocale()]} />
       </h3>
       <div class="mb-3 line-clamp-3 max-w-none text-sm opacity-70">
-        {content}
+        <T text={post.content} field="post" excerpt />
       </div>
     </div>
 

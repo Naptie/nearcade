@@ -6,6 +6,7 @@
   import type { PageData } from './$types';
   import { resolve } from '$app/paths';
   import { formatRegionLabel, pageTitle } from '$lib/utils';
+  import T from '$lib/ugc/components/T.svelte';
   import { PAGINATION } from '$lib/constants';
   import { SvelteURLSearchParams } from 'svelte/reactivity';
 
@@ -233,7 +234,11 @@
                     class="text-base-content/80 mt-3 line-clamp-2 text-sm"
                     title={university.description}
                   >
-                    {@html university.descriptionHl || university.description}
+                    {#if university.descriptionHl}
+                      {@html university.descriptionHl}
+                    {:else}
+                      <T text={university.description} field="organization_description" />
+                    {/if}
                   </p>
                 {/if}
               </div>

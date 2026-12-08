@@ -3,6 +3,7 @@
   import { goto, invalidateAll } from '$app/navigation';
   import { resolve, base } from '$app/paths';
   import { GITHUB_LINK } from '$lib';
+  import T from '$lib/ugc/components/T.svelte';
   import AuthModal from '$lib/components/AuthModal.svelte';
   import FancyButton from '$lib/components/FancyButton.svelte';
   import LocationPickerModal from '$lib/components/LocationPickerModal.svelte';
@@ -814,7 +815,7 @@
                           class="truncate text-base font-semibold"
                           class:text-warning={isInAttendance}
                         >
-                          {shop.name}
+                          <T text={shop.name} field="shop_name" />
                         </h3>
                         <p class="text-base-content/70 truncate text-xs">
                           {formatShopAddress(shop)}

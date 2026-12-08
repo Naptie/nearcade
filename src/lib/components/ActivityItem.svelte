@@ -7,10 +7,11 @@
   import { formatChangelogDescription } from '$lib/utils/universities-clubs/changelog';
   import { formatShopChangelogDescription } from '$lib/utils/shops/changelog';
   import type { Activity } from '$lib/types';
-  import { strip } from '$lib/utils/markdown';
-  import { onMount } from 'svelte';
+  import T from '$lib/ugc/components/T.svelte';
+  import type { UgcTranslationField } from '$lib/ugc/types';
   import { GAME_TITLES } from '$lib/constants';
-  import { formatTime, getDisplayName, getFnsLocale, getGameName } from '$lib/utils';
+  import { formatTime, escapeHtml, getDisplayName, getFnsLocale, getGameName } from '$lib/utils';
+  import { watchUgcText } from '$lib/ugc/client';
   import { getActivityIcon } from '$lib/utils/activity-icons';
 
   const getShopDeleteRequestTargetName = (activity: Activity) => {
@@ -27,7 +28,66 @@
 
   let { activity }: Props = $props();
 
-  let content = $derived(activity.commentContent || '');
+  const content = $derived(activity.commentContent || '');
+
+  type TargetKey = 'shopName' | 'postTitle' | 'parentPostTitle' | 'targetTitle';
+  // The target sits inside the {@html} sentence where <T> can't render, so
+  // its translation is resolved here and spliced in instead. Every user-supplied\n  // name entering the sentence is escaped.
+  const targetSource = $derived.by((): { key: TargetKey; field: UgcTranslationField } | null => {
+    switch (activity.type) {
+      case 'post':
+        return { key: 'postTitle', field: 'post' };
+      case 'comment':
+      case 'reply':
+        return { key: 'parentPostTitle', field: 'post' };
+      case 'post_vote':
+      case 'comment_vote':
+        return { key: 'targetTitle', field: 'post' };
+      case 'shop_comment':
+      case 'shop_reply':
+      case 'shop_comment_vote':
+      case 'shop_delete_request_comment':
+      case 'shop_delete_request_reply':
+      case 'shop_delete_request_comment_vote':
+      case 'shop_delete_request_vote':
+      case 'shop_attendance':
+      case 'attendance_report':
+        return { key: 'shopName', field: 'shop_name' };
+      default:
+        return null;
+    }
+  });
+  const targetOriginal = $derived(targetSource ? (activity[targetSource.key] ?? '') : '');
+  let targetTranslation = $state<string | null>(null);
+  $effect(() => {
+    const source = targetSource;
+    const original = targetOriginal;
+    targetTranslation = null;
+    if (!source || !original) return;
+    return watchUgcText(original, source.field, (translated) => {
+      targetTranslation = translated;
+    });
+  });
+  const shownActivity = $derived(
+    targetSource
+      ? { ...activity, [targetSource.key]: escapeHtml(targetTranslation ?? targetOriginal) }
+      : activity
+  );
+  const quoteField = $derived.by((): UgcTranslationField | null => {
+    switch (activity.type) {
+      case 'attendance_report':
+        return 'attendance_report';
+      case 'comment':
+      case 'reply':
+      case 'shop_comment':
+      case 'shop_reply':
+      case 'shop_delete_request_comment':
+      case 'shop_delete_request_reply':
+        return 'comment';
+      default:
+        return null;
+    }
+  });
   let attendanceSummary = $derived.by(() => {
     if (activity.type !== 'attendance_report' || !activity.attendanceReportGames) return '';
 
@@ -50,11 +110,14 @@
   let text = $derived.by(() => {
     const authorName = `<a href="${resolve('/(main)/users/[id]', {
       id: `@${activity.targetAuthorName}`
-    })}" class="hover:text-accent transition-colors">${getDisplayName({
-      name: activity.targetAuthorName,
-      displayName: activity.targetAuthorDisplayName
-    })}</a>`;
-    const targetName = `<a href="${link}" class="text-accent hover:text-accent/80 font-medium transition-colors">${
+    })}" class="hover:text-accent transition-colors">${escapeHtml(
+      getDisplayName({
+        name: activity.targetAuthorName,
+        displayName: activity.targetAuthorDisplayName
+      })
+    )}</a>`;
+    const targetTitle = targetTranslation ? ` title="${escapeHtml(targetOriginal)}"` : '';
+    const targetName = `<a href="${link}"${targetTitle} class="text-accent hover:text-accent/80 font-medium transition-colors">${
       target
     }</a>`;
 
@@ -268,43 +331,44 @@
   });
 
   let target = $derived.by(() => {
+    const shown = shownActivity;
     switch (activity.type) {
       case 'post':
-        return activity.postTitle || '';
+        return shown.postTitle || '';
       case 'comment':
       case 'reply':
-        return activity.parentPostTitle || '';
+        return shown.parentPostTitle || '';
       case 'shop_comment':
       case 'shop_reply':
       case 'shop_comment_vote':
-        return activity.shopName || '';
+        return shown.shopName || '';
       case 'post_vote':
       case 'comment_vote':
-        return activity.targetTitle || '';
+        return shown.targetTitle || '';
       case 'shop_delete_request_comment':
       case 'shop_delete_request_reply':
       case 'shop_delete_request_comment_vote':
       case 'shop_delete_request_vote':
-        return getShopDeleteRequestTargetName(activity);
+        return getShopDeleteRequestTargetName(shown);
       case 'changelog':
         if (activity.changelogEntry) {
           return formatChangelogDescription(activity.changelogEntry, m);
         }
-        return activity.changelogTargetName || '';
+        return escapeHtml(activity.changelogTargetName || '');
       case 'shop_changelog':
         if (activity.shopChangelogEntry) {
           return formatShopChangelogDescription(activity.shopChangelogEntry, m);
         }
-        return activity.changelogTargetName || '';
+        return escapeHtml(activity.changelogTargetName || '');
       case 'university_join':
-        return activity.joinedUniversityName || '';
+        return escapeHtml(activity.joinedUniversityName || '');
       case 'club_join':
-        return activity.joinedClubName || '';
+        return escapeHtml(activity.joinedClubName || '');
       case 'club_create':
-        return activity.createdClubName || '';
+        return escapeHtml(activity.createdClubName || '');
       case 'shop_attendance':
       case 'attendance_report':
-        return activity.shopName || '';
+        return shown.shopName || '';
       default:
         return '';
     }
@@ -320,21 +384,6 @@
       return activity.shopName;
     }
     return null;
-  });
-
-  onMount(async () => {
-    if (
-      (activity.type === 'comment' ||
-        activity.type === 'reply' ||
-        activity.type === 'shop_comment' ||
-        activity.type === 'shop_reply' ||
-        activity.type === 'attendance_report' ||
-        activity.type === 'shop_delete_request_comment' ||
-        activity.type === 'shop_delete_request_reply') &&
-      content
-    ) {
-      content = await strip(content);
-    }
   });
 </script>
 
@@ -366,9 +415,9 @@
       {/if}
 
       <!-- Activity Preview for Comments and Replies -->
-      {#if (activity.type === 'comment' || activity.type === 'reply' || activity.type === 'shop_comment' || activity.type === 'shop_reply' || activity.type === 'attendance_report' || activity.type === 'shop_delete_request_comment' || activity.type === 'shop_delete_request_reply') && content}
+      {#if quoteField && content}
         <div class="text-base-content/60 truncate text-xs italic">
-          "{content}"
+          "<T text={content} field={quoteField} excerpt />"
         </div>
       {/if}
 
@@ -420,7 +469,11 @@
           {:else}
             <i class="fa-solid fa-store"></i>
           {/if}
-          {context}
+          {#if !activity.universityName && !activity.clubName}
+            <T text={context} field="shop_name" />
+          {:else}
+            {context}
+          {/if}
         </a>
       {/if}
     </div>

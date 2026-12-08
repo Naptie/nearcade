@@ -6,8 +6,9 @@ import mongo from '$lib/db/index.server';
 import { m } from '$lib/paraglide/messages';
 import { toPlainObject } from '$lib/utils';
 import { normalizeUgcTranslationFields } from '$lib/ugc/types';
+import { translationCacheKey, ugcTextHash } from '$lib/ugc/hash';
 import { lookupUgcTranslations } from '$lib/ugc/translate.server';
-import { enqueueUgcTranslations } from '$lib/ugc/jobs.server';
+import { enqueueUgcTranslations, queuedUgcTranslationKeys } from '$lib/ugc/jobs.server';
 import { UGC_TRANSLATION_ENABLED } from '$lib/constants';
 import type { UgcLocale } from '$lib/ugc/types';
 import type { User } from '$lib/auth/types';
@@ -89,8 +90,13 @@ export const ugcImplementation = {
   translations: impl.translations.handler(async ({ input }) => {
     try {
       const { hashes, lang, sources } = input;
+      const target = lang as UgcLocale;
 
-      const found = await lookupUgcTranslations(hashes, lang as UgcLocale);
+      // Queue state is read BEFORE the cache: a job leaves the queue only
+      // after persisting, so a key absent from both reads has no translation
+      // coming. Reading the cache first could miss a job finishing in between.
+      const queued = await queuedUgcTranslationKeys();
+      const found = await lookupUgcTranslations(hashes, target);
       const translations: Record<string, string> = {};
       for (const [hash, text] of found) {
         // Empty string = negative cache entry (identity/untranslatable):
@@ -101,26 +107,40 @@ export const ugcImplementation = {
 
       // On-demand backfill: for hashes we couldn't serve (and that are not
       // negatively cached), enqueue translation work if the client provided
-      // the source text. Fire-and-forget (never blocks the response); the
-      // SSE stream / polling delivers the result.
-      // Feature temporarily disabled — cache is still served above (see
-      // switch.ts).
+      // the source text. Only the enqueue itself is awaited; the translation
+      // runs in the background and polling delivers the result.
+      //
+      // The endpoint is unauthenticated and hashes are public (clients send
+      // them on every lookup), so `sources` is client-controlled input: a
+      // (hash, text) pair whose text does not hash to `hash` would poison the
+      // shared cache with a translation of the wrong source text. Verify
+      // server-side before anything is enqueued.
       if (sources && UGC_TRANSLATION_ENABLED) {
         const missing = hashes.filter(
           (hash) => !translations[hash] && found.get(hash) !== '' && sources[hash]
         );
-        if (missing.length > 0) {
-          void enqueueUgcTranslations(
-            missing.map((hash) => ({
-              hash,
-              text: sources[hash],
-              target: lang as UgcLocale
-            }))
-          );
+        const verified: { hash: string; text: string; target: UgcLocale }[] = [];
+        for (const hash of missing) {
+          // Size is already enforced by the request schema (`sources` values
+          // are capped like MAX_TEXT_LENGTH) — only hash honesty is checked here.
+          const text = sources[hash];
+          if (!text) continue;
+          if ((await ugcTextHash(text)) !== hash) continue;
+          verified.push({ hash, text, target });
+        }
+        if (verified.length > 0) {
+          for (const key of await enqueueUgcTranslations(verified)) queued.add(key);
         }
       }
 
-      return toWire(ugcTranslationsResponseSchema, { translations });
+      const pending = hashes.filter(
+        (hash) =>
+          !translations[hash] &&
+          found.get(hash) !== '' &&
+          queued.has(translationCacheKey(hash, target))
+      );
+
+      return toWire(ugcTranslationsResponseSchema, { translations, pending });
     } catch (err) {
       rethrowApiError(err, m.internal_server_error());
     }

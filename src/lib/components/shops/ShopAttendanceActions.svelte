@@ -14,6 +14,7 @@
 </script>
 
 <script lang="ts">
+  import T from '$lib/ugc/components/T.svelte';
   import { m } from '$lib/paraglide/messages';
   import type { Shop, AttendanceData } from '$lib/types';
   import AttendanceModal from '$lib/components/AttendanceModal.svelte';
@@ -236,7 +237,10 @@
         <p class="text-base-content/70 mb-2 flex items-center gap-2 text-sm">
           <i class="fa-solid fa-gamepad"></i>
           <span
-            ><strong>{selectedGameForReport.name}</strong> · {selectedGameForReport.version}</span
+            ><strong>{selectedGameForReport.name}</strong> · <T
+              text={selectedGameForReport.version}
+              field="game_version"
+            /></span
           >
         </p>
         <p class="text-base-content/70 mb-4 text-sm">

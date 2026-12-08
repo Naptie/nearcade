@@ -8,16 +8,14 @@
   import ConfirmationModal from './ConfirmationModal.svelte';
   import PhotoCarousel from './PhotoCarousel.svelte';
   import { formatDistanceToNow } from 'date-fns';
-  import { render } from '$lib/utils/markdown';
   import MarkdownEditor from './MarkdownEditor.svelte';
   import { buildImageUploadUrl } from '$lib/utils/image';
   import { getDisplayName, getFnsLocale, userRouteId } from '$lib/utils';
   import { resolve } from '$app/paths';
   import { page } from '$app/state';
   import { getLocale } from '$lib/paraglide/runtime';
-  import { onUgcTranslated, resolveUgcTextState, type UgcTranslationStatus } from '$lib/ugc/client';
-  import { translationCacheKey } from '$lib/ugc/hash';
-  import { fade } from 'svelte/transition';
+  import T from '$lib/ugc/components/T.svelte';
+  import TranslationToggle from '$lib/ugc/components/TranslationToggle.svelte';
 
   interface Props {
     comment: CommentWithAuthorAndVote;
@@ -49,8 +47,8 @@
     deleteRequestVoteType = null
   }: Props = $props();
 
-  let content = $state('');
-  let isShowingTranslation = $state(false);
+  let showOriginal = $state(false);
+  let hasTranslation = $state(false);
   let showMenu = $state(false);
   let isEditing = $state(false);
   let editContent = $state('');
@@ -65,6 +63,10 @@
   const maxDepth = 1;
 
   const netVotes = $derived(comment.upvotes - comment.downvotes);
+  // Writable so a saved edit shows immediately even when `comment` is not a
+  // deep $state proxy (e.g. plain page data).
+  let sourceText = $derived(comment.content);
+  let attachedText = $derived(comment._t?.comment?.[getLocale()]);
   const isOwnComment = $derived(currentUserId === comment.createdBy);
   const canDelete = $derived(isOwnComment || canEdit);
   const canReply = $derived(canReplyGeneral && depth < maxDepth);
@@ -81,7 +83,7 @@
   };
 
   const resetEditState = () => {
-    editContent = comment.content;
+    editContent = sourceText;
     editImageIds = comment.images ? [...comment.images] : [];
     editAttachments = comment.resolvedImages ? [...comment.resolvedImages] : [];
   };
@@ -129,52 +131,19 @@
     try {
       await onEdit(comment.id, trimmedContent, editImageIds);
       isEditing = false;
+      // The attached translation belongs to the previous text.
+      comment._t = undefined;
       comment.content = trimmedContent;
       comment.images = [...editImageIds];
       comment.resolvedImages = [...editAttachments];
-      content = await render(comment.content);
+      sourceText = trimmedContent;
+      attachedText = undefined;
     } catch (error) {
       console.error('Failed to save comment edit:', error);
     } finally {
       isSavingEdit = false;
     }
   };
-
-  $effect(() => {
-    let unsubscribe: (() => void) | null = null;
-    void (async () => {
-      // Prefer a server-attached translation when the reader's locale differs;
-      // the original text renders immediately while the lookup is in flight.
-      const attached = comment._t?.content?.[getLocale()];
-      if (attached) {
-        content = await render(attached);
-        isShowingTranslation = attached !== comment.content;
-        return;
-      }
-      content = comment.content ? await render(comment.content) : '';
-      isShowingTranslation = false;
-      if (!comment.content) return;
-
-      // Ask for the state; 'pending' means a job was issued and the SSE
-      // stream will fade the translation in when it lands.
-      const status: UgcTranslationStatus = await resolveUgcTextState(comment.content, 'comment');
-      if (status.state === 'cached') {
-        content = await render(status.text);
-        isShowingTranslation = status.text !== comment.content;
-      } else if (status.state === 'pending') {
-        const key = translationCacheKey(status.hash, status.locale);
-        unsubscribe = onUgcTranslated(key, (result) => {
-          void render(result).then((html) => {
-            content = html;
-            isShowingTranslation = result !== comment.content;
-          });
-        });
-      }
-    })();
-    return () => {
-      unsubscribe?.();
-    };
-  });
 
   $effect(() => {
     if (isPostRendered) {
@@ -207,7 +176,7 @@
     <div class="flex-1 space-y-2">
       <!-- Header -->
       <div class="flex items-center justify-between gap-2">
-        <div class="flex items-center gap-2 text-sm">
+        <div class="flex flex-wrap items-center gap-2 text-sm">
           <a
             href={resolve('/(main)/users/[id]', { id: userRouteId(comment.author) })}
             class="hover:text-accent font-medium transition-colors"
@@ -236,14 +205,8 @@
               ({m.edited()})
             </span>
           {/if}
-          {#if isShowingTranslation}
-            <span
-              class="badge badge-ghost badge-xs gap-0.5 font-normal"
-              title={m.ai_translated_disclosure()}
-            >
-              <i class="fa-solid fa-language text-xs" aria-hidden="true"></i>
-              <span class="hidden sm:inline">{m.ai_translation_badge()}</span>
-            </span>
+          {#if hasTranslation}
+            <TranslationToggle bind:showOriginal />
           {/if}
         </div>
 
@@ -321,13 +284,17 @@
         </div>
       {:else}
         <div class="space-y-3">
-          {#if comment.content}
+          {#if sourceText}
             <div class="prose not-md:prose-xs md:prose-sm max-w-none overflow-x-auto break-all">
-              {#key isShowingTranslation}
-                <div transition:fade={{ duration: 250 }}>
-                  {@html content}
-                </div>
-              {/key}
+              <T
+                text={sourceText}
+                field="comment"
+                translation={attachedText}
+                markdown
+                showBadge={false}
+                bind:showOriginal
+                bind:hasTranslation
+              />
             </div>
           {/if}
 

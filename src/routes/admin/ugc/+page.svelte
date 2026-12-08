@@ -7,11 +7,12 @@
   import { adaptiveNewTab, formatDateTime, parseRelativeTime } from '$lib/utils';
   import { SvelteSet } from 'svelte/reactivity';
   import { toast, toastError } from '$lib/notifications/toast.svelte';
-  import { topStatus, UGC_CONTENT_TYPES } from '$lib/ugc/types';
+  import { topStatus, UGC_CONTENT_TYPES, type UgcLocale } from '$lib/ugc/types';
   import {
     ugcTypeLabel,
     UGC_TYPE_ICONS,
     AUDIT_STATUSES,
+    TRANSLATION_STATUSES,
     auditStatusColor,
     auditStatusLabel,
     ugcReasonLabel,
@@ -19,6 +20,8 @@
   } from '$lib/ugc/labels';
   import { getLocale } from '$lib/paraglide/runtime';
   import AuditStatuses from '$lib/ugc/components/AuditStatuses.svelte';
+  import TranslationStatusBadge from '$lib/ugc/components/TranslationStatusBadge.svelte';
+  import TranslateDispatchModal from '$lib/ugc/components/TranslateDispatchModal.svelte';
   import AdminPage from '$lib/components/admin/AdminPage.svelte';
   import AdminStats from '$lib/components/admin/AdminStats.svelte';
   import AdminToolbar from '$lib/components/admin/AdminToolbar.svelte';
@@ -62,6 +65,17 @@
         ...AUDIT_STATUSES.filter((option) => option.value !== 'all').map((option) => ({
           value: option.value,
           label: option.label
+        }))
+      ]
+    },
+    {
+      name: 'translationStatus',
+      label: m.admin_ugc_translation_status_filter(),
+      options: [
+        { value: '', label: m.admin_ugc_translation_status_all() },
+        ...TRANSLATION_STATUSES.filter((option) => option.value !== 'all').map((option) => ({
+          value: option.value,
+          label: option.label()
         }))
       ]
     }
@@ -109,20 +123,44 @@
   const currentQuery = () => ({
     type: data.type !== 'all' ? data.type : undefined,
     status: data.status !== 'all' ? data.status : undefined,
+    translationStatus: data.translationStatus !== 'all' ? data.translationStatus : undefined,
     search: data.search || undefined
   });
 
-  const runAction = async (action: string, hashes?: string[]): Promise<number> => {
+  const runAction = async (
+    action: string,
+    hashes?: string[],
+    extra: Record<string, unknown> = {}
+  ): Promise<number> => {
     try {
       const body = await orpc.admin.ugcEntryAction({
         action: action as Parameters<typeof orpc.admin.ugcEntryAction>[0]['action'],
-        ...(hashes && !selectAllMatching ? { hashes } : { all: true, query: currentQuery() })
+        ...(hashes && !selectAllMatching ? { hashes } : { all: true, query: currentQuery() }),
+        ...extra
       });
       return body.affected ?? 0;
     } catch (error) {
       throw new Error((isApiError(error) && error.message) || m.internal_server_error(), {
         cause: error
       });
+    }
+  };
+
+  let translateOpen = $state(false);
+
+  const dispatchTranslate = async (targets: UgcLocale[], force: boolean) => {
+    busy = true;
+    try {
+      const affected = await runAction('dispatch_translate', [...selected], { targets, force });
+      toast(m.admin_ugc_translate_dispatched({ count: String(affected) }), { type: 'success' });
+      translateOpen = false;
+      selected.clear();
+      selectAllMatching = false;
+      await Promise.all([invalidateAll(), refreshJobs()]);
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : m.internal_server_error());
+    } finally {
+      busy = false;
     }
   };
 
@@ -288,6 +326,14 @@
         {m.admin_ugc_dispatch_audit()}
       </button>
       <button
+        class="btn btn-info btn-soft btn-sm"
+        disabled={busy || selectionCount === 0}
+        onclick={() => (translateOpen = true)}
+      >
+        <i class="fa-solid fa-language"></i>
+        {m.admin_ugc_dispatch_translate()}
+      </button>
+      <button
         class="btn btn-success btn-soft btn-sm"
         disabled={busy || selectionCount === 0}
         onclick={() => dispatch('mark_pass')}
@@ -421,6 +467,7 @@
                     </span>
                   {/if}
                   <AuditStatuses {item} />
+                  <TranslationStatusBadge translation={item.translation} />
                 </div>
                 <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
                   {#if item.occurrences === 1 && item.authorName}
@@ -491,11 +538,7 @@
           {:else}
             <ul class="divide-base-200 max-h-72 divide-y overflow-y-auto text-sm">
               {#each jobsData.audit.items as job, i (job.hash)}
-                <li
-                  class="flex items-start gap-3 px-4 py-2.5 {i === 0
-                    ? 'bg-primary/5 ring-primary/30 ring-1 ring-inset'
-                    : ''}"
-                >
+                <li class="flex items-start gap-3 px-4 py-2.5">
                   <span class="text-base-content/40 mt-0.5 font-mono text-xs">#{i + 1}</span>
                   <i class="fa-solid fa-shield-halved text-error/60 mt-1 text-xs"></i>
                   <div class="min-w-0 flex-1">
@@ -509,11 +552,6 @@
                       {#if job.refId}
                         <span class="text-base-content/40 font-mono text-xs"
                           >#{String(job.refId)}</span
-                        >
-                      {/if}
-                      {#if i === 0}
-                        <span class="badge badge-primary badge-soft badge-xs"
-                          >{m.admin_ugc_jobs_next()}</span
                         >
                       {/if}
                     </div>
@@ -549,11 +587,7 @@
           {:else}
             <ul class="divide-base-200 max-h-72 divide-y overflow-y-auto text-sm">
               {#each jobsData.translation.items as job, i (String(job.hash) + String((job as { targets?: string[] }).targets))}
-                <li
-                  class="flex items-start gap-3 px-4 py-2.5 {i === 0
-                    ? 'bg-primary/5 ring-primary/30 ring-1 ring-inset'
-                    : ''}"
-                >
+                <li class="flex items-start gap-3 px-4 py-2.5">
                   <span class="text-base-content/40 mt-0.5 font-mono text-xs">#{i + 1}</span>
                   <i class="fa-solid fa-language text-info/60 mt-1 text-xs"></i>
                   <div class="min-w-0 flex-1">
@@ -566,9 +600,11 @@
                           >{String(target).toUpperCase()}</span
                         >
                       {/each}
-                      {#if i === 0}
-                        <span class="badge badge-primary badge-soft badge-xs"
-                          >{m.admin_ugc_jobs_next()}</span
+                      {#if typeof (job as { attempts?: number }).attempts === 'number' && ((job as { attempts?: number }).attempts ?? 0) > 0}
+                        <span class="badge badge-warning badge-soft badge-xs"
+                          >{m.admin_ugc_jobs_attempts({
+                            count: String((job as { attempts?: number }).attempts)
+                          })}</span
                         >
                       {/if}
                     </div>
@@ -588,3 +624,11 @@
     <button onclick={closeJobs}>{m.close()}</button>
   </form>
 </dialog>
+
+<TranslateDispatchModal
+  open={translateOpen}
+  count={selectionCount}
+  {busy}
+  onclose={() => (translateOpen = false)}
+  onconfirm={dispatchTranslate}
+/>

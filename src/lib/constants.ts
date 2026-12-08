@@ -375,5 +375,10 @@ export function socialPlatformMessageKey<S extends SocialPlatform>(platform: S):
  *
  * Translation infrastructure (cache, queues, SSE, admin UI) is fully
  * preserved — flip this to `true` to re-enable the whole pipeline.
+ *
+ * Since re-enablement, /v1/translate is served by Index-Translate-9B through
+ * the ugc-ai Worker's two free backends (official free API for short items,
+ * the configured self-hosted instance for long ones), so translations no
+ * longer spend the Neuron budget.
  */
-export const UGC_TRANSLATION_ENABLED = false;
+export const UGC_TRANSLATION_ENABLED = true;

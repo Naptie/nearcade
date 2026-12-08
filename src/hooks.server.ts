@@ -473,9 +473,11 @@ export const init: ServerInit = async () => {
     );
     console.log('|\n=============================================');
 
+    // The UGC queues live in this environment's own Redis, so nothing else
+    // drains them — dev runs the loop too, or translations never land.
+    const { startUgcBackgroundJobs } = await import('$lib/ugc/jobs.server');
+    startUgcBackgroundJobs();
     if (!dev) {
-      const { startUgcBackgroundJobs } = await import('$lib/ugc/jobs.server');
-      startUgcBackgroundJobs();
       const { startAttendanceStatsReconciler } =
         await import('$lib/endpoints/attendance-stats.server');
       startAttendanceStatsReconciler();

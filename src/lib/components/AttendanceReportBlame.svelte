@@ -7,6 +7,7 @@
   import type { User } from '$lib/auth/types';
   import { formatDistanceToNow } from 'date-fns';
   import { onMount, type Snippet } from 'svelte';
+  import T from '$lib/ugc/components/T.svelte';
 
   type AttendanceReporter = Pick<User, 'id' | 'name' | 'displayName' | 'image'>;
 
@@ -63,7 +64,7 @@
     {#if reportedAttendance.comment}
       <div class="divider -my-1.25"></div>
       <div class="text-xs break-all whitespace-pre-wrap opacity-70">
-        {reportedAttendance.comment}
+        <T text={reportedAttendance.comment} field="attendance_report" toggleable={false} />
       </div>
     {/if}
   </div>

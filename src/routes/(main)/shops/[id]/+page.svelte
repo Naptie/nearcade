@@ -19,8 +19,7 @@
     getShopTimezone,
     getShopOpeningHours,
     isShopCurrentlyOpen,
-    pageTitle,
-    sanitizeHTML
+    pageTitle
   } from '$lib/utils';
   import { canonicalizeOpeningHourPair } from '$lib/utils/shops/derived';
   import { ATTENDANCE_RADIUS_KM, GAME_TITLES } from '$lib/constants';
@@ -57,7 +56,6 @@
   import Comment from '$lib/components/Comment.svelte';
   import type { OpeningHourTime } from '$lib/types';
   import type { OpeningHourEntry } from '$lib/utils/shops/derived';
-  import { render } from '$lib/utils/markdown';
   import PhotoCarousel from '$lib/components/PhotoCarousel.svelte';
   import ShopChangelogView from '$lib/components/ShopChangelogView.svelte';
   import type { ShopPhoto } from '$lib/types';
@@ -181,7 +179,6 @@
     return shop && attendance.shop.id !== shop.id ? attendance : false;
   });
   let hovered = $state<Record<number, boolean>>({});
-  let costs: Record<string, string> = $state({});
 
   // Queue data for claimed shops
   /** One game of the queue, as the API returns it. */
@@ -201,8 +198,6 @@
   let isUserNearShop = $state<boolean | null>(null); // null = not checked yet, true/false = result
   let locationError = $state<string | null>(null);
   let isCheckingProximity = $state(false);
-  let shopComment = $state({ rendered: false, content: '' });
-  let gameComments: Record<string, string> = $state({});
 
   const getAttendanceData = async () => {
     if (!shop || shop.isClaimed) return;
@@ -269,17 +264,9 @@
           getAttendanceData();
         }
       }
-      render(shop._t?.shop_description?.[pageLocale] ?? shop.comment).then((content) => {
-        shopComment = { rendered: true, content };
-      });
-
-      Promise.all(
-        shop.games.map(async (game) => {
-          const translatedComment = game._t?.game_description?.[pageLocale] ?? game.comment;
-          gameComments[game.gameId] = await render(translatedComment);
-          costs[game.gameId] = await sanitizeHTML(game.cost);
-        })
-      );
+      // Description / prices / game descriptions render through the <T>
+      // component (see template) — original first, translation swaps in
+      // live, no reload needed.
     }
   });
 
@@ -813,16 +800,11 @@
         <div class="mb-8 {isMain ? 'not-md:hidden' : 'md:hidden'}">
           <div class="mb-4 flex min-w-0 items-center justify-between gap-2">
             <h1 class="text-3xl font-bold wrap-break-word">
-              {shop._t?.shop_name?.[pageLocale] ?? shop.name}
-              {#if shop._t?.shop_name?.[pageLocale]}
-                <span
-                  class="badge badge-ghost badge-sm align-middle font-normal"
-                  title={m.ai_translated_disclosure()}
-                >
-                  <i class="fa-solid fa-language text-xs"></i>
-                  <span class="hidden sm:inline">{m.ai_translation_badge()}</span>
-                </span>
-              {/if}
+              <T
+                text={shop.name}
+                field="shop_name"
+                translation={shop._t?.shop_name?.[pageLocale] ?? null}
+              />
               {#if shop.isClaimed}
                 {#snippet badge()}
                   <span class="badge badge-success badge-soft">
@@ -873,23 +855,43 @@
               <div class="w-4 text-center">
                 <i class="fa-solid fa-location-dot mt-0.75 shrink-0"></i>
               </div>
-              <span class="wrap-break-word whitespace-pre-line"
-                >{formatShopAddress(shop, true)}</span
-              >
+              <div class="flex min-w-0 flex-col wrap-break-word">
+                {#snippet detailedAddress(detailed: string)}
+                  <span>
+                    <T
+                      text={detailed}
+                      field="shop_address"
+                      translation={shop._t?.shop_address?.[pageLocale] ?? null}
+                    />
+                  </span>
+                {/snippet}
+                {#if shop.address.detailed}
+                  <!-- CJK locales lead with the region; Western ones with the street. -->
+                  {#if pageLocale === 'en'}
+                    {@render detailedAddress(shop.address.detailed)}
+                  {/if}
+                  {#if formatShopAddress(shop)}
+                    <span>{formatShopAddress(shop)}</span>
+                  {/if}
+                  {#if pageLocale !== 'en'}
+                    {@render detailedAddress(shop.address.detailed)}
+                  {/if}
+                {:else}
+                  <span>{formatShopAddress(shop)}</span>
+                {/if}
+              </div>
             </div>
           </div>
 
-          {#if shopComment.content}
+          {#if shop.comment}
             <div class="text-base-content/80 mt-4">
-              <p
-                class="prose-md h-auto flex-1 overflow-auto wrap-break-word"
-                class:prose={shopComment.rendered}
-              >
-                {#if shopComment.rendered}
-                  {@html shopComment.content}
-                {:else}
-                  {shopComment.content}
-                {/if}
+              <p class="prose prose-md h-auto flex-1 overflow-auto wrap-break-word">
+                <T
+                  text={shop.comment}
+                  field="shop_description"
+                  markdown
+                  translation={shop._t?.shop_description?.[pageLocale] ?? null}
+                />
               </p>
             </div>
           {/if}
@@ -1231,13 +1233,9 @@
               >
                 <div class="card-body p-6">
                   <div class="flex items-center justify-between gap-2">
-                    <h3 class="truncate text-xl font-semibold">
-                      <T
-                        text={game.name}
-                        field="game_name"
-                        translation={game._t?.game_name?.[pageLocale]}
-                      />
-                    </h3>
+                    <!-- Game names are brand names (maimai DX, CHUNITHM…) —
+                        kept verbatim, never machine-translated. -->
+                    <h3 class="truncate text-xl font-semibold">{game.name}</h3>
                     <div class="flex items-center gap-1">
                       {#if data.user && !shop.isClaimed && !isPreview}
                         {#if canProtectedShopAction && isShopOpen && isUserNearShop !== false}
@@ -1295,23 +1293,32 @@
                         <span>{getGameName(gameInfo?.key) || game.name}</span>
                       {/if}
                     </div>
-                    {#if costs[game.gameId]}
+                    {#if game.cost}
                       <div
                         class="group-hover:text-warning flex items-center gap-2 transition-colors"
                         use:adaptiveIcon
                       >
                         <i class="fa-solid fa-coins"></i>
-                        {@html costs[game.gameId]}
+                        <T
+                          text={game.cost}
+                          field="game_cost"
+                          markdown
+                          translation={game._t?.game_cost?.[pageLocale] ?? null}
+                        />
                       </div>
                     {/if}
-                    {#if gameComments[game.gameId]}
-                      <div class="flex items-center gap-2 whitespace-pre-line" use:adaptiveIcon>
+                    {#if game.comment}
+                      <div
+                        class="prose prose-sm flex max-w-none items-center gap-2 whitespace-pre-line [&_p]:my-0"
+                        use:adaptiveIcon
+                      >
                         <i class="fa-solid fa-circle-info"></i>
-                        <div
-                          class="prose prose-sm flex h-auto flex-1 flex-col gap-2 overflow-auto *:my-0"
-                        >
-                          {@html gameComments[game.gameId]}
-                        </div>
+                        <T
+                          text={game.comment}
+                          field="game_description"
+                          markdown
+                          translation={game._t?.game_description?.[pageLocale] ?? null}
+                        />
                       </div>
                     {/if}
                   </div>

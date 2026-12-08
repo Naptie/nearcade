@@ -16,6 +16,7 @@
   import { getDisplayName, getFnsLocale } from '$lib/utils';
   import { orpc } from '$lib/api/client';
   import { slide } from 'svelte/transition';
+  import T from '$lib/ugc/components/T.svelte';
 
   let entries = $state<ShopChangelogEntryWithUser[]>([]);
   let isLoading = $state(true);
@@ -112,7 +113,7 @@
                         href={resolve('/(main)/shops/[id]', { id: entry.shopId.toString() })}
                         class="hover:text-accent font-semibold transition-colors"
                       >
-                        {entry.shopName}
+                        <T text={entry.shopName} field="shop_name" />
                       </a>
                       <span class="text-base-content/50"> · </span>
                       {formatShopChangelogDescription(entry, m)}

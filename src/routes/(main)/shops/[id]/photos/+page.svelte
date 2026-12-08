@@ -1,4 +1,5 @@
 <script lang="ts">
+  import T from '$lib/ugc/components/T.svelte';
   import { m } from '$lib/paraglide/messages';
   import { resolve } from '$app/paths';
   import { tick } from 'svelte';
@@ -65,7 +66,7 @@
     <div class="flex items-center gap-1.5">
       <a href={resolve('/(main)/shops/[id]', { id: String(data.shop.id) })} class="btn btn-ghost">
         <i class="fa-solid fa-arrow-left"></i>
-        {data.shop.name}
+        <T text={data.shop.name} field="shop_name" />
       </a>
       <span class="text-base-content/40 mr-5">/</span>
       <span class="font-semibold">{m.shop_photos()}</span>

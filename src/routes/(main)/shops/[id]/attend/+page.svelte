@@ -1,4 +1,5 @@
 <script lang="ts">
+  import T from '$lib/ugc/components/T.svelte';
   import { m } from '$lib/paraglide/messages';
   import type { PageData } from './$types';
   import { pageTitle } from '$lib/utils';
@@ -29,7 +30,7 @@
             <div class="text-sm">
               <div class="flex justify-between py-2">
                 <span class="opacity-60">{m.shop()}</span>
-                <span class="font-medium">{data.shop.name}</span>
+                <span class="font-medium"><T text={data.shop.name} field="shop_name" /></span>
               </div>
               <div class="flex justify-between py-2">
                 <span class="opacity-60">{m.slot_index()}</span>
