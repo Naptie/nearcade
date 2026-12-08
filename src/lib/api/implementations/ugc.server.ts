@@ -6,9 +6,9 @@ import mongo from '$lib/db/index.server';
 import { m } from '$lib/paraglide/messages';
 import { toPlainObject } from '$lib/utils';
 import { normalizeUgcTranslationFields } from '$lib/ugc/types';
-import { ugcTextHash } from '$lib/ugc/hash';
+import { translationCacheKey, ugcTextHash } from '$lib/ugc/hash';
 import { lookupUgcTranslations } from '$lib/ugc/translate.server';
-import { enqueueUgcTranslations } from '$lib/ugc/jobs.server';
+import { enqueueUgcTranslations, queuedUgcTranslationKeys } from '$lib/ugc/jobs.server';
 import { UGC_TRANSLATION_ENABLED } from '$lib/constants';
 import type { UgcLocale } from '$lib/ugc/types';
 import type { User } from '$lib/auth/types';
@@ -90,8 +90,13 @@ export const ugcImplementation = {
   translations: impl.translations.handler(async ({ input }) => {
     try {
       const { hashes, lang, sources } = input;
+      const target = lang as UgcLocale;
 
-      const found = await lookupUgcTranslations(hashes, lang as UgcLocale);
+      // Queue state is read BEFORE the cache: a job leaves the queue only
+      // after persisting, so a key absent from both reads has no translation
+      // coming. Reading the cache first could miss a job finishing in between.
+      const queued = await queuedUgcTranslationKeys();
+      const found = await lookupUgcTranslations(hashes, target);
       const translations: Record<string, string> = {};
       for (const [hash, text] of found) {
         // Empty string = negative cache entry (identity/untranslatable):
@@ -102,8 +107,8 @@ export const ugcImplementation = {
 
       // On-demand backfill: for hashes we couldn't serve (and that are not
       // negatively cached), enqueue translation work if the client provided
-      // the source text. Fire-and-forget (never blocks the response); polling
-      // delivers the result.
+      // the source text. Only the enqueue itself is awaited; the translation
+      // runs in the background and polling delivers the result.
       //
       // The endpoint is unauthenticated and hashes are public (clients send
       // them on every lookup), so `sources` is client-controlled input: a
@@ -121,14 +126,21 @@ export const ugcImplementation = {
           const text = sources[hash];
           if (!text) continue;
           if ((await ugcTextHash(text)) !== hash) continue;
-          verified.push({ hash, text, target: lang as UgcLocale });
+          verified.push({ hash, text, target });
         }
         if (verified.length > 0) {
-          void enqueueUgcTranslations(verified);
+          for (const key of await enqueueUgcTranslations(verified)) queued.add(key);
         }
       }
 
-      return toWire(ugcTranslationsResponseSchema, { translations });
+      const pending = hashes.filter(
+        (hash) =>
+          !translations[hash] &&
+          found.get(hash) !== '' &&
+          queued.has(translationCacheKey(hash, target))
+      );
+
+      return toWire(ugcTranslationsResponseSchema, { translations, pending });
     } catch (err) {
       rethrowApiError(err, m.internal_server_error());
     }

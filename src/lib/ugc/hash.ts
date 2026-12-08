@@ -30,4 +30,3 @@ export const ugcTextHash = async (text: string): Promise<string> =>
   sha256Hex(normalizeUgcText(text));
 
 export const translationCacheKey = (hash: string, lang: string): string => `${hash}:${lang}`;
-

@@ -294,7 +294,7 @@
     <div class="bg-base-200 mb-6 rounded-xl p-4">
       <div class="flex items-center justify-between gap-3">
         <div>
-          <p class="font-semibold">{req.shopName}</p>
+          <p class="font-semibold"><T text={req.shopName} field="shop_name" /></p>
           <p class="text-base-content/60 text-sm">#{req.shopId}</p>
         </div>
         <a

@@ -3,6 +3,7 @@
   import { resolve } from '$app/paths';
   import { page } from '$app/state';
   import { m } from '$lib/paraglide/messages';
+  import T from '$lib/ugc/components/T.svelte';
   import type { Game, Location } from '$lib/types';
   import { adaptiveNewTab, aggregateGames } from '$lib/utils';
   import ConfirmationModal from './ConfirmationModal.svelte';
@@ -42,7 +43,9 @@
     target={adaptiveNewTab()}
     class="flex-1"
   >
-    <h3 class="group-hover:text-accent font-medium transition-colors">{shop.name}</h3>
+    <h3 class="group-hover:text-accent font-medium transition-colors">
+      <T text={shop.name} field="shop_name" />
+    </h3>
     {#if shop.games && shop.games.length > 0}
       {@const aggregatedGames = aggregateGames(shop)}
       <div class="mt-1 flex flex-wrap gap-1">

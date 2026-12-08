@@ -8,8 +8,10 @@
  */
 
 import { implement } from '@orpc/server';
+import mongo from '$lib/db/index.server';
 import redis, { ensureConnected } from '$lib/db/redis.server';
 import { m } from '$lib/paraglide/messages';
+import { ugcAdminTranslationHashFilter } from '$lib/ugc/admin.server';
 import {
   AUDIT_JOB_LIST_KEY,
   clearCachedVerdict,
@@ -18,7 +20,7 @@ import {
 } from '$lib/ugc/audit.server';
 import { ugcAdminFilter, ugcEntriesCollection } from '$lib/ugc/entries.server';
 import { enforceUgcEntry, enforceUgcHash, restoreUgcEntries } from '$lib/ugc/enforcement.server';
-import { TRANSLATION_JOB_LIST_KEY } from '$lib/ugc/jobs.server';
+import { dispatchUgcTranslationJobs, TRANSLATION_JOB_LIST_KEY } from '$lib/ugc/jobs.server';
 import { ugcTypeKind, type UgcEntryRecord, type UgcKind } from '$lib/ugc/types';
 import { adminContract } from '../../contracts/admin';
 import type { ApiContext } from '../../context';
@@ -96,9 +98,22 @@ export const adminUgcImplementation = {
     const user = context.session!.user;
 
     try {
-      const { action, hashes, ids, all, query, reason, score, unset } = input;
+      const { action, hashes, ids, all, query, targets, force, reason, score, unset } = input;
 
       const collection = ugcEntriesCollection();
+
+      const buildQueryFilter = async () => {
+        const base = ugcAdminFilter({
+          type: query?.type,
+          status: query?.status,
+          search: query?.search
+        });
+        const translationFilter = await ugcAdminTranslationHashFilter(
+          mongo.db(),
+          query?.translationStatus
+        );
+        return translationFilter ? { ...base, ...translationFilter } : base;
+      };
 
       const loadRows = async (): Promise<UgcEntryRecord[]> => {
         if (hashes?.length) {
@@ -109,9 +124,7 @@ export const adminUgcImplementation = {
         }
         if (all) {
           return collection
-            .find(
-              ugcAdminFilter({ type: query?.type, status: query?.status, search: query?.search })
-            )
+            .find((await buildQueryFilter()) as never)
             .limit(5000)
             .toArray();
         }
@@ -192,6 +205,26 @@ export const adminUgcImplementation = {
           break;
         }
 
+        // Proactively queue translation into the requested target locales.
+        // Content-addressed: one job per unique non-removed hash; `affected`
+        // reports how many unique hashes were freshly enqueued.
+        case 'dispatch_translate': {
+          if (!targets?.length) {
+            apiError('BAD_REQUEST', m.invalid_request_body());
+          }
+          const jobs: { hash: string; text: string }[] = [];
+          const seen = new Set<string>();
+          for (const row of rows) {
+            if (row.auditStatus === 'removed' || seen.has(row.hash)) continue;
+            seen.add(row.hash);
+            jobs.push({ hash: row.hash, text: row.rawText ?? row.text });
+          }
+          if (jobs.length > 0) {
+            affected = await dispatchUgcTranslationJobs(jobs, targets, { force: Boolean(force) });
+          }
+          break;
+        }
+
         // Manual pass is content-addressed: pass every occurrence carrying the
         // selected hashes (identical text anywhere is judged once).
         case 'mark_pass': {
@@ -259,7 +292,7 @@ export const adminUgcImplementation = {
             apiError('BAD_REQUEST', m.invalid_request_body());
           }
           const scope = all
-            ? ugcAdminFilter({ type: query?.type, status: query?.status, search: query?.search })
+            ? await buildQueryFilter()
             : hashes?.length
               ? { hash: { $in: hashes } }
               : ids?.length
@@ -329,7 +362,8 @@ export const adminUgcImplementation = {
       targets: Array.isArray(raw.targets)
         ? (raw.targets as unknown[]).filter((t): t is string => typeof t === 'string')
         : [],
-      text: snippet(raw.text)
+      text: snippet(raw.text),
+      ...(typeof raw.attempts === 'number' && raw.attempts > 0 ? { attempts: raw.attempts } : {})
     }));
 
     return { audit, translation };

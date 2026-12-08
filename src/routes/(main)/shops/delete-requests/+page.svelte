@@ -6,6 +6,7 @@
   import type { PageData } from './$types';
   import { orpc } from '$lib/api/client';
   import { isApiError } from '$lib/utils/api-error';
+  import T from '$lib/ugc/components/T.svelte';
 
   let { data }: { data: PageData } = $props();
 
@@ -101,7 +102,7 @@
           <div class="mb-3 flex flex-wrap items-start justify-between gap-3">
             <div>
               <div class="flex items-center gap-2">
-                <p class="font-semibold">{req.shopName}</p>
+                <p class="font-semibold"><T text={req.shopName} field="shop_name" /></p>
                 {#if req.photoId}
                   <span class="badge badge-info badge-soft badge-sm">
                     <i class="fa-solid fa-image mr-1"></i>
@@ -142,7 +143,7 @@
 
           <div class="bg-base-200 mb-3 rounded-lg p-3">
             <span class="badge badge-soft badge-sm">{m.shop_delete_request_reason()}</span>
-            <p class="text-sm">{req.reason}</p>
+            <p class="text-sm"><T text={req.reason} field="delete_request" /></p>
           </div>
 
           <div class="text-base-content/60 mb-1 grid gap-x-3 gap-y-0.5 text-xs sm:grid-cols-2">

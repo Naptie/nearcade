@@ -2,13 +2,22 @@ import mongo from '$lib/db/index.server';
 import type { PageServerLoad } from './$types';
 import {
   UGC_CONTENT_TYPES,
+  UGC_TRANSLATION_STATUS_FILTERS,
   type UgcContentType,
   type UgcEntryAuditStatus,
   type UgcEntryRecord,
-  type UgcHashListItem
+  type UgcHashListItem,
+  type UgcTranslationStatusFilter
 } from '$lib/ugc/types';
 import { ENTRIES_COLLECTION, ugcAdminFilter } from '$lib/ugc/entries.server';
-import { buildUgcHref, HASH_SUMMARY_GROUP, normalizeHashSummary } from '$lib/ugc/admin.server';
+import {
+  buildUgcHref,
+  HASH_SUMMARY_GROUP,
+  loadUgcHashTranslationSummaries,
+  normalizeHashSummary,
+  ugcAdminTranslationHashFilter
+} from '$lib/ugc/admin.server';
+import { getQueuedUgcTranslationMap } from '$lib/ugc/jobs.server';
 import { parsePageParam } from '$lib/admin/list-state';
 
 const PAGE_SIZE = 20;
@@ -44,6 +53,12 @@ export const load: PageServerLoad = async ({ url }) => {
   const type = (UGC_CONTENT_TYPES as readonly string[]).includes(typeParam)
     ? (typeParam as UgcContentType)
     : 'all';
+  const translationStatusParam = url.searchParams.get('translationStatus') || 'all';
+  const translationStatus: UgcTranslationStatusFilter = (
+    UGC_TRANSLATION_STATUS_FILTERS as readonly string[]
+  ).includes(translationStatusParam)
+    ? (translationStatusParam as UgcTranslationStatusFilter)
+    : 'all';
   const currentPage = parsePageParam(url);
   const skip = (currentPage - 1) * PAGE_SIZE;
 
@@ -51,10 +66,20 @@ export const load: PageServerLoad = async ({ url }) => {
     const db = mongo.db();
     const collection = db.collection<UgcEntryRecord>(ENTRIES_COLLECTION);
 
+    const queuedMap = await getQueuedUgcTranslationMap();
+    const translationHashFilter = await ugcAdminTranslationHashFilter(
+      db,
+      translationStatus,
+      queuedMap
+    );
+
     // Type-option counts: distinct hashes per type under the active
-    // status/search (not the type filter) — mirrors the previous UI, now
-    // hash-deduplicated.
-    const baseFilter = ugcAdminFilter({ status, search });
+    // status/translationStatus/search (not the type filter) — mirrors the
+    // previous UI, now hash-deduplicated.
+    const rawBaseFilter = ugcAdminFilter({ status, search });
+    const baseFilter = translationHashFilter
+      ? { ...rawBaseFilter, ...translationHashFilter }
+      : rawBaseFilter;
     const filter = type === 'all' ? baseFilter : { ...baseFilter, type };
 
     const typeCountRows = await collection
@@ -76,7 +101,7 @@ export const load: PageServerLoad = async ({ url }) => {
           [
             { $match: filter as never },
             { $group: HASH_SUMMARY_GROUP as never },
-            { $sort: { updatedAt: -1 } },
+            { $sort: { updatedAt: -1, _id: 1 } },
             { $skip: skip },
             { $limit: PAGE_SIZE + 1 }
           ],
@@ -99,6 +124,15 @@ export const load: PageServerLoad = async ({ url }) => {
       ...normalizeHashSummary(row),
       href: hashDetailHref(String(row._id), url.pathname, url.search)
     }));
+
+    const translationSummaries = await loadUgcHashTranslationSummaries(
+      db,
+      items.map((item) => item.hash),
+      queuedMap
+    );
+    for (const item of items) {
+      item.translation = translationSummaries.get(item.hash) ?? { sourceLang: null, locales: {} };
+    }
 
     // Single-occurrence hashes get a direct deep link to their live source so
     // admins can jump straight there (no details-page round trip needed).
@@ -126,6 +160,7 @@ export const load: PageServerLoad = async ({ url }) => {
       pageSize: PAGE_SIZE,
       search,
       status,
+      translationStatus,
       type,
       typeCounts
     };
@@ -139,6 +174,7 @@ export const load: PageServerLoad = async ({ url }) => {
       pageSize: PAGE_SIZE,
       search,
       status,
+      translationStatus,
       type,
       typeCounts: {}
     };

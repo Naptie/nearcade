@@ -1,5 +1,4 @@
 <script lang="ts">
-  /* eslint svelte/no-at-html-tags: "off" */
   import type { Game, ShopApi, TransportMethod } from '$lib/types';
   import type { TransportSearchResult } from '$lib/types/routing';
   import { m } from '$lib/paraglide/messages';
@@ -11,6 +10,8 @@
   import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
   import { SvelteSet } from 'svelte/reactivity';
   import InlineAlert from '$lib/components/InlineAlert.svelte';
+  import T from '$lib/ugc/components/T.svelte';
+  import { watchUgcText } from '$lib/ugc/client';
   import {
     formatDistance,
     formatDuration,
@@ -19,7 +20,6 @@
     setCachedRouteData,
     clearRouteCache,
     pageTitle,
-    sanitizeHTML,
     formatShopAddress,
     getGameName,
     adaptiveNewTab,
@@ -111,7 +111,6 @@
     Record<string, { routeData: TransportSearchResult; selectedRouteIndex: number }>
   >({}); // cacheKey -> cached route data
 
-  let costs: Record<string, Record<string, { preview: string; full: string }>> = $state({});
   let discoverTableContainer: HTMLDivElement | undefined = $state(undefined);
 
   /**
@@ -633,18 +632,6 @@
       now = new Date();
     }, 1000);
 
-    Promise.all(
-      data.shops.flatMap((shop) => {
-        costs[`${shop.id}`] = {};
-        shop.games.map(async (game) => {
-          costs[`${shop.id}`][game.titleId] = {
-            preview: await sanitizeHTML(game.cost.substring(0, 30)),
-            full: await sanitizeHTML(game.cost)
-          };
-        });
-      })
-    );
-
     return () => {
       window.removeEventListener('resize', handleResize);
       clearInterval(interval);
@@ -697,6 +684,14 @@
     name.className = 'discover-marker-name';
     // DOM text nodes escape external names; no HTML interpolation.
     name.textContent = shop.name;
+    // Opted-in readers get the translated name patched in as soon as it
+    // resolves (memory-cached client-side; enqueued on first sight).
+    markerNameUnwatchers.push(
+      watchUgcText(shop.name, 'shop_name', (translated) => {
+        name.title = shop.name;
+        name.textContent = translated;
+      })
+    );
     label.appendChild(name);
     element.appendChild(label);
     return element;
@@ -724,6 +719,8 @@
   };
 
   let activePopup: maplibregl.Popup | null = null;
+  /** Synced original-text toggle state for Discover's game_cost cell + tooltip pair. */
+  const originalCostKeys = new SvelteSet<string>();
 
   /** Glow the shop's table row for three seconds — the "this row is it" cue. */
   const highlightShopRow = (shopId: string) => {
@@ -754,7 +751,11 @@
     });
   };
 
-  const popupContent = (shop: DiscoverShop, address: string): HTMLElement => {
+  const popupContent = (
+    shop: DiscoverShop,
+    address: string,
+    cleanups: (() => void)[]
+  ): HTMLElement => {
     const container = document.createElement('div');
     // The popup receives maplibregl's default white background — that is the
     // first thing that does not match the dark theme. We carry the look
@@ -779,6 +780,12 @@
     const title = document.createElement('div');
     title.className = 'text-base-content text-base font-semibold leading-tight break-words';
     title.textContent = shop.name;
+    cleanups.push(
+      watchUgcText(shop.name, 'shop_name', (translated) => {
+        title.title = shop.name;
+        title.textContent = translated;
+      })
+    );
     header.append(title);
     if (address) {
       const addressLine = document.createElement('div');
@@ -1006,7 +1013,8 @@
     popupReplacement = false;
 
     const address = formatShopAddress(shop);
-    const card = popupContent(shop, address);
+    const cardCleanups: (() => void)[] = [];
+    const card = popupContent(shop, address, cardCleanups);
 
     const popup = new maplibregl.Popup({
       offset: 24,
@@ -1058,6 +1066,7 @@
     document.addEventListener('keydown', popupEscapeHandler);
 
     popup.on('close', () => {
+      for (const cleanup of cardCleanups) cleanup();
       instance.off('click', onMapClick);
       if (popupEscapeHandler) {
         document.removeEventListener('keydown', popupEscapeHandler);
@@ -1137,6 +1146,7 @@
    */
   // eslint-disable-next-line svelte/prefer-svelte-reactivity -- plain Map on purpose, see above
   const shopMarkerElements = new Map<string, HTMLElement>();
+  const markerNameUnwatchers: (() => void)[] = [];
 
   /**
    * The origin marker's element. Kept around for the label declutter pass:
@@ -1707,6 +1717,7 @@
       }
       dismissPopupNow();
       shopMarkerElements.clear();
+      for (const unwatch of markerNameUnwatchers.splice(0)) unwatch();
       originMarkerElement = null;
       instance?.remove();
       if (map === instance) {
@@ -2597,7 +2608,9 @@
               <div class="flex items-center space-x-3">
                 <div>
                   <div class="flex items-center gap-1.5">
-                    <div class="text-lg font-bold">{shop.name}</div>
+                    <div class="text-lg font-bold">
+                      <T text={shop.name} field="shop_name" />
+                    </div>
                     <!-- Copy shop name. `type="button"` + the row's own
                          `closest('button, a')` guard keep this from selecting
                          the shop or scrolling the map. -->
@@ -2701,7 +2714,6 @@
               {@const game = findGame(shop.games, gameInfo.id)}
               <td class="discover-cell discover-game-column text-center">
                 {#if game}
-                  {@const id = `${shop.id}`}
                   <div class="flex items-center justify-center gap-3">
                     <div
                       class="group-hover:text-accent flex items-center gap-1 text-sm transition-colors"
@@ -2709,28 +2721,39 @@
                       <i class="fas fa-desktop"></i>
                       {game.quantity}
                     </div>
-                    {#if costs[id] && costs[id][game.titleId]}
-                      {@const cost = costs[id][game.titleId]}
-                      {#if cost.full === cost.preview}
+                    {#if game.cost}
+                      {@const costKey = `${shop.id}:${game.titleId}`}
+                      <!-- Costs always truncate; the tooltip holds the full text. -->
+                      <div class="tooltip">
+                        <div class="tooltip-content">
+                          <T
+                            text={game.cost}
+                            field="game_cost"
+                            excerpt
+                            toggleable={false}
+                            showOriginal={originalCostKeys.has(costKey)}
+                            class="whitespace-pre-line"
+                          />
+                        </div>
                         <div
                           class="group-hover:text-warning flex items-center gap-1 text-sm transition-colors"
                         >
                           <i class="fa-solid fa-coins"></i>
-                          {@html cost.full}
+                          <T
+                            text={game.cost}
+                            field="game_cost"
+                            excerpt
+                            bind:showOriginal={
+                              () => originalCostKeys.has(costKey),
+                              (showing) => {
+                                if (showing) originalCostKeys.add(costKey);
+                                else originalCostKeys.delete(costKey);
+                              }
+                            }
+                            class="inline-block max-w-48 truncate align-middle"
+                          />
                         </div>
-                      {:else}
-                        <div class="tooltip">
-                          <div class="tooltip-content">
-                            {@html cost.full}
-                          </div>
-                          <div
-                            class="group-hover:text-warning flex items-center gap-1 text-sm transition-colors"
-                          >
-                            <i class="fa-solid fa-coins"></i>
-                            {@html cost.preview.substring(0, 25)}...
-                          </div>
-                        </div>
-                      {/if}
+                      </div>
                     {/if}
                   </div>
                 {:else}

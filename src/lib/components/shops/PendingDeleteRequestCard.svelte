@@ -6,6 +6,7 @@
   import { isApiError } from '$lib/utils/api-error';
   import { getDisplayName } from '$lib/utils';
   import type { User } from '$lib/auth/types';
+  import T from '$lib/ugc/components/T.svelte';
 
   /** The pending delete request as serialized to the page. */
   interface PendingDeleteRequest {
@@ -87,7 +88,7 @@
     <div class="space-y-2 text-sm">
       <div>
         <span class="text-base-content/60">{m.shop_delete_request_reason()}:</span>
-        <p class="mt-1 font-medium break-all">{request.reason}</p>
+        <p class="mt-1 font-medium break-all"><T text={request.reason} field="delete_request" /></p>
       </div>
       <div class="flex items-center justify-between gap-1">
         <span class="text-base-content/60">{m.request_by()}:</span>

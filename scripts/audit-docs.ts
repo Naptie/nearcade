@@ -359,8 +359,10 @@ const ugcTranslationMirror = z.object({
   _id: z.string(),
   hash: z.string(),
   lang: z.enum(['en', 'zh', 'ja']),
+  sourceLang: z.string().optional(),
   text: z.string(),
   model: z.string(),
+  backendLabel: z.string().optional(),
   createdAt: z.iso.datetime(),
   updatedAt: z.iso.datetime()
 });

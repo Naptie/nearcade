@@ -5,10 +5,11 @@
   import { formatDistanceToNow } from 'date-fns';
   import { getLocale } from '$lib/paraglide/runtime';
   import UserAvatar from './UserAvatar.svelte';
-  import { getDisplayName, getFnsLocale } from '$lib/utils';
+  import { escapeHtml, getDisplayName, getFnsLocale } from '$lib/utils';
   import type { Notification } from '$lib/types';
-  import { onMount } from 'svelte';
-  import { strip } from '$lib/utils/markdown';
+  import T from '$lib/ugc/components/T.svelte';
+  import { watchUgcText } from '$lib/ugc/client';
+  import type { UgcTranslationField } from '$lib/ugc/types';
   import { getNotificationLink, getNotificationTargetName } from '$lib/notifications/index.client';
   import { ugcRemovalNoun, ugcReasonLabel } from '$lib/ugc/labels';
 
@@ -18,7 +19,12 @@
 
   let { notification }: Props = $props();
 
-  let content = $derived(notification.content || '');
+  const content = $derived(notification.content || '');
+  // Comment/reply quotes are the commenter's own Markdown — translatable UGC.
+  // Review notes and removal notices are moderator/system text and stay as-is.
+  const isCommentQuote = $derived(
+    notification.type === 'COMMENTS' || notification.type === 'REPLIES'
+  );
 
   let context = $derived.by(() => {
     if (notification.universityName) {
@@ -29,14 +35,50 @@
     return null;
   });
 
+  // The target sits inside the {@html} sentence where <T> can't render, so
+  // its translation is resolved here and spliced in (escaped) instead.
+  const targetSource = $derived.by(
+    (): { key: 'shopName' | 'postTitle'; field: UgcTranslationField } | null => {
+      if (notification.type === 'SYSTEM' || notification.type === 'JOIN_REQUESTS') return null;
+      if (notification.shopDeleteRequestId || notification.shopId) {
+        return { key: 'shopName', field: 'shop_name' };
+      }
+      if (notification.postTitle) return { key: 'postTitle', field: 'post' };
+      return null;
+    }
+  );
+  const targetOriginal = $derived(targetSource ? (notification[targetSource.key] ?? '') : '');
+  let targetTranslation = $state<string | null>(null);
+  $effect(() => {
+    const source = targetSource;
+    const original = targetOriginal;
+    targetTranslation = null;
+    if (!source || !original) return;
+    return watchUgcText(original, source.field, (translated) => {
+      targetTranslation = translated;
+    });
+  });
+
   let text = $derived.by(() => {
-    const actorName = `<a href="${resolve('/(main)/users/[id]', { id: '@' + notification.actorName })}" class="hover:text-accent transition-colors">${getDisplayName(
-      {
+    const actorName = `<a href="${resolve('/(main)/users/[id]', { id: '@' + notification.actorName })}" class="hover:text-accent transition-colors">${escapeHtml(
+      getDisplayName({
         name: notification.actorName,
         displayName: notification.actorDisplayName
-      }
+      })
     )}</a>`;
-    const targetName = `<a href="${link}" class="text-accent hover:text-accent/80 font-medium transition-colors">${getNotificationTargetName(notification)}</a>`;
+    // Every user-supplied name entering the {@html} sentence is escaped.
+    const shown = {
+      ...notification,
+      shopName: escapeHtml(notification.shopName ?? ''),
+      postTitle: notification.postTitle && escapeHtml(notification.postTitle),
+      universityName: notification.universityName && escapeHtml(notification.universityName),
+      clubName: notification.clubName && escapeHtml(notification.clubName),
+      ...(targetSource && targetTranslation
+        ? { [targetSource.key]: escapeHtml(targetTranslation) }
+        : {})
+    };
+    const targetTitle = targetTranslation ? ` title="${escapeHtml(targetOriginal)}"` : '';
+    const targetName = `<a href="${link}"${targetTitle} class="text-accent hover:text-accent/80 font-medium transition-colors">${getNotificationTargetName(shown)}</a>`;
 
     switch (notification.type) {
       case 'COMMENTS':
@@ -78,7 +120,7 @@
         // via `content` and renders in the shared quoted slot below.
         if (notification.noticeKind === 'rollback') {
           return m.notification_system_changes_rolled_back({
-            shopName: notification.shopName ?? ''
+            shopName: shown.shopName
           });
         }
         const noun = ugcRemovalNoun(notification.contentType, notification.kind);
@@ -135,12 +177,6 @@
         return { glyph: 'fa-solid fa-bell', color: 'text-base-content/60' };
     }
   });
-
-  onMount(async () => {
-    if ((notification.type === 'COMMENTS' || notification.type === 'REPLIES') && content) {
-      content = await strip(content);
-    }
-  });
 </script>
 
 <div
@@ -170,7 +206,7 @@
            masked removed text for SYSTEM removal notices -->
       {#if (notification.type === 'COMMENTS' || notification.type === 'REPLIES' || notification.type === 'SHOP_DELETE_REQUESTS' || notification.type === 'SYSTEM') && content}
         <div class="text-base-content/60 truncate text-xs italic">
-          "{content}"
+          {#if isCommentQuote}"<T text={content} field="comment" excerpt />"{:else}"{content}"{/if}
         </div>
       {/if}
 

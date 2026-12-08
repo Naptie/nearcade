@@ -5,6 +5,7 @@ import { normalizeUgcText, translationCacheKey, ugcTextHash } from './hash';
 import {
   normalizeUgcTranslationFields,
   UGC_LOCALES,
+  type UgcContentType,
   type UgcLocale,
   type UgcTranslationField,
   type UgcTranslationMap,
@@ -35,7 +36,7 @@ export const ugcFieldsForUser = <T extends UgcTranslationField>(
   return wanted.filter((field) => (optedIn as readonly string[]).includes(field));
 };
 
-const TRANSLATIONS_COLLECTION = 'ugc_translations';
+export const TRANSLATIONS_COLLECTION = 'ugc_translations';
 const REDIS_KEY_PREFIX = 'nearcade:ugc:t:';
 // Content-addressed entries are immutable; TTL is plain garbage collection.
 const REDIS_TTL_SECONDS = 60 * 60 * 24 * 30;
@@ -53,13 +54,23 @@ export const persistUgcTranslation = async (
   hash: string,
   lang: UgcLocale,
   text: string,
-  model: string
+  model: string,
+  sourceLang?: string,
+  backendLabel?: string
 ): Promise<void> => {
+  const normalizedBackendLabel = backendLabel?.trim();
   try {
     await translationsCollection().updateOne(
       { _id: translationCacheKey(hash, lang) },
       {
-        $set: { text, model, updatedAt: new Date() },
+        $set: {
+          text,
+          model,
+          ...(sourceLang ? { sourceLang } : {}),
+          ...(normalizedBackendLabel ? { backendLabel: normalizedBackendLabel } : {}),
+          updatedAt: new Date()
+        },
+        ...(!normalizedBackendLabel ? { $unset: { backendLabel: '' as const } } : {}),
         $setOnInsert: { hash, lang, createdAt: new Date() }
       },
       { upsert: true }
@@ -76,6 +87,33 @@ export const persistUgcTranslation = async (
     );
   } catch (err) {
     console.error('[UGCTranslate] Redis write failed:', err);
+  }
+};
+
+/**
+ * Drops a cached translation from both layers so the next reader miss
+ * re-enqueues it. Throws on failure.
+ */
+export const invalidateUgcTranslation = async (hash: string, lang: UgcLocale): Promise<void> => {
+  const key = translationCacheKey(hash, lang);
+  await translationsCollection().deleteOne({ _id: key });
+  await ensureConnected();
+  await redis.del(redisTranslationKey(key));
+};
+
+/**
+ * Batch-invalidates cached translations across both Mongo and Redis.
+ * Used by admin proactive re-translation when `force` is requested.
+ */
+export const invalidateUgcTranslations = async (
+  pairs: { hash: string; lang: UgcLocale }[]
+): Promise<void> => {
+  if (pairs.length === 0) return;
+  const keys = [...new Set(pairs.map(({ hash, lang }) => translationCacheKey(hash, lang)))];
+  await translationsCollection().deleteMany({ _id: { $in: keys } });
+  await ensureConnected();
+  for (let i = 0; i < keys.length; i += 500) {
+    await redis.del(keys.slice(i, i + 500).map(redisTranslationKey));
   }
 };
 
@@ -168,7 +206,7 @@ const SOURCE_TEXT_BY_FIELD: Record<
   shop_name: (item) => item.name as string,
   shop_description: (item) => item.comment as string,
   shop_address: (item) => (item.address as { detailed?: string } | undefined)?.detailed,
-  game_name: (item) => item.name as string,
+  // game_name deliberately absent — game titles render verbatim (brand names).
   game_version: (item) => item.version as string,
   game_cost: (item) => item.cost as string,
   game_description: (item) => item.comment as string,
@@ -240,7 +278,7 @@ export const withUgcTranslations = async <T extends object>(
   // the next visit renders translated. Opt-in filtering already happened
   // upstream (`ugcFieldsForUser`), the site switch is checked above, and
   // enqueue dedupes against the cache and the queue.
-  const missing: { hash: string; text: string; target: UgcLocale }[] = [];
+  const missing: { hash: string; text: string; target: UgcLocale; type?: UgcContentType }[] = [];
   const seen = new Set<string>();
   for (const { perField, texts } of hashes) {
     for (const [field, hash] of Object.entries(perField)) {
@@ -248,7 +286,7 @@ export const withUgcTranslations = async <T extends object>(
       const raw = texts[field];
       if (!raw) continue;
       seen.add(hash);
-      missing.push({ hash, text: raw, target: locale });
+      missing.push({ hash, text: raw, target: locale, type: field as UgcContentType });
     }
   }
   if (missing.length > 0) {
@@ -260,4 +298,3 @@ export const withUgcTranslations = async <T extends object>(
   }
   return items as (T & WithUgcTranslations)[];
 };
-

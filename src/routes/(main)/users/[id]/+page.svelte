@@ -452,7 +452,7 @@
               target={adaptiveNewTab()}
               class="hover:text-accent transition-colors"
             >
-              {shop.name}
+              <T text={shop.name} field="shop_name" />
             </a>
             <a
               href="{resolve('/(main)/discover')}?longitude={shop.location

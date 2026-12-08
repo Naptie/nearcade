@@ -14,11 +14,10 @@ import redis, { ensureConnected } from '$lib/db/redis.server';
 const WORKER_TIMEOUT_MS = 30_000;
 
 /**
- * /v1/translate fans out per-chunk calls to Index-Translate-9B (~15 tok/s on
- * the self-host) or bilibili's free API, so a 12-chunk worst case needs
- * minutes, not seconds. Translation runs strictly in the background job
- * queue, so a generous timeout never blocks a user. Audit/prefilter keep the
- * snappy limit (they gate synchronous submit paths).
+ * /v1/translate fans out per-chunk calls to Index-Translate-9B, so a
+ * worst-case batch needs minutes, not seconds. Translation runs strictly in
+ * the background job queue, so a generous timeout never blocks a user.
+ * Audit/prefilter keep the snappy limit (they gate synchronous submit paths).
  */
 const TRANSLATE_TIMEOUT_MS = 300_000;
 

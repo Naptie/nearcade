@@ -5,9 +5,14 @@ import {
   isUgcAiConfigured,
   isUgcNeuronBudgetExhausted
 } from './api.server';
-import { lookupUgcTranslations, persistUgcTranslation } from './translate.server';
+import {
+  invalidateUgcTranslations,
+  lookupUgcTranslations,
+  persistUgcTranslation
+} from './translate.server';
 import { UGC_TRANSLATION_ENABLED } from '$lib/constants';
 import { ugcTypeKind, type UgcContentType, type UgcLocale } from './types';
+import { translationCacheKey } from './hash';
 import {
   AUDIT_JOB_LIST_KEY,
   dispatchUgcAuditJobs,
@@ -42,224 +47,585 @@ interface TranslationJob {
   text: string;
   /** Locales requested by readers. */
   targets: UgcLocale[];
+  /** Optional content type for Worker prompt context (e.g. `shop_address`, `game_cost`). */
+  type?: UgcContentType;
   /** Failed-tick counter, bumped on each rotation (retry cap below). */
   attempts?: number;
 }
 
-/** Redis JSON envelope: jobs are stored as JSON strings in a list. */
-const jobKey = (job: TranslationJob): string => `${job.hash}:${[...job.targets].sort().join('+')}`;
-
 /**
- * Enqueue translation work for a set of (hash, normalized text) pairs the
- * reader's locale has no cached translation for. Dedupes against the cache
- * and existing queued/in-flight entries. The queue length is capped: the
- * enqueue path is reachable from an unauthenticated endpoint, and a flood
- * must never turn into unbounded backend work.
- *
- * Fire-and-forget: never blocks the read path.
+ * Failed ticks after which a still-queued job is no longer reported to
+ * readers as pending: it keeps retrying in the background, but a backend
+ * that rejects the text (e.g. over-length while the self-host is offline)
+ * must not hold reader toasts open for the whole retry budget.
  */
-const TRANSLATION_QUEUE_MAX_LENGTH = 200;
+const READER_WAIT_MAX_ATTEMPTS = 3;
 
-export const enqueueUgcTranslations = async (
-  requests: { hash: string; text: string; target: UgcLocale }[]
-): Promise<void> => {
-  // Site-wide switch — see UGC_TRANSLATION_ENABLED in constants.ts.
-  if (!UGC_TRANSLATION_ENABLED) return;
-  if (!isUgcAiConfigured() || requests.length === 0) return;
-
+/** Every `hash:locale` key covered by a raw queue entry (malformed → none). */
+const queuedJobKeys = (raw: string, readerVisibleOnly = false): string[] => {
   try {
-    await ensureConnected();
-
-    const depth = await redis.lLen(TRANSLATION_JOB_LIST_KEY);
-    if (depth >= TRANSLATION_QUEUE_MAX_LENGTH) {
-      console.warn(
-        `[UGCTranslate] Queue at capacity (${depth} >= ${TRANSLATION_QUEUE_MAX_LENGTH}); dropping ${requests.length} request(s)`
-      );
-      return;
-    }
-
-    // Dedupe against the durable cache first — one batched read per target
-    // locale (callers may pass the same hash for several locales).
-    const byTarget = new Map<UgcLocale, Set<string>>();
-    const textByHash = new Map<string, string>();
-    for (const { hash, text, target } of requests) {
-      textByHash.set(hash, text);
-      const hashes = byTarget.get(target) ?? new Set<string>();
-      hashes.add(hash);
-      byTarget.set(target, hashes);
-    }
-    const pending: TranslationJob[] = [];
-    const pendingKeys = new Set<string>();
-    for (const [target, hashes] of byTarget) {
-      const cached = await lookupUgcTranslations([...hashes], target);
-      for (const hash of hashes) {
-        if (cached.has(hash)) continue;
-        const key = `${hash}:${target}`;
-        if (pendingKeys.has(key)) continue;
-        pendingKeys.add(key);
-        const existing = pending.find((job) => job.hash === hash);
-        if (existing) {
-          if (!existing.targets.includes(target)) existing.targets.push(target);
-        } else {
-          pending.push({ hash, text: textByHash.get(hash) ?? '', targets: [target] });
-        }
-      }
-    }
-    if (pending.length === 0) return;
-
-    // Skip jobs we already queued (in-flight or waiting); distinct hashes
-    // enqueue distinct jobs — the per-target cache re-check at completion
-    // time keeps duplicate locales from double-spending.
-    const queued = new Set<string>();
-    try {
-      const entries = await redis.lRange(TRANSLATION_JOB_LIST_KEY, 0, -1);
-      for (const entry of entries) {
-        try {
-          const job = JSON.parse(entry) as TranslationJob;
-          queued.add(jobKey(job));
-        } catch {
-          // Ignore malformed entries; they'll be purged by the loop.
-        }
-      }
-    } catch {
-      // Redis read failure — proceed anyway; the loop dedupes against the cache.
-    }
-
-    const fresh: TranslationJob[] = [];
-    for (const job of pending) {
-      if (queued.has(jobKey(job))) continue;
-      // Merge targets into any already-queued job for the same hash.
-      const existingQueued = fresh.find((j) => j.hash === job.hash);
-      if (existingQueued) {
-        for (const target of job.targets) {
-          if (!existingQueued.targets.includes(target)) {
-            existingQueued.targets.push(target);
-          }
-        }
-      } else {
-        fresh.push(job);
-      }
-    }
-    if (fresh.length === 0) return;
-
-    await redis.rPush(
-      TRANSLATION_JOB_LIST_KEY,
-      fresh.map((job) => JSON.stringify(job))
-    );
-    console.log(`[UGCTranslate] Enqueued ${fresh.length} translation job(s)`);
-  } catch (err) {
-    console.error('[UGCTranslate] Enqueue failed:', err);
+    const job = JSON.parse(raw) as TranslationJob;
+    if (!job?.hash || !Array.isArray(job.targets)) return [];
+    if (readerVisibleOnly && (job.attempts ?? 0) >= READER_WAIT_MAX_ATTEMPTS) return [];
+    return job.targets.map((target) => translationCacheKey(job.hash, target));
+  } catch {
+    return [];
   }
 };
 
 /**
- * Run one translation job to completion — persisting every requested target
- * locale to the shared Mongo/Redis cache. Throws when the job did not finish
- * and must be retried.
+ * Cooldown marker for a `hash:locale` whose job exhausted its retries.
+ * While set, reader misses neither re-enqueue the key nor wait on it, so a
+ * permanently failing text can't loop through the whole retry budget on
+ * every page view.
  */
-const runUgcTranslationJob = async (job: TranslationJob): Promise<void> => {
-  // Skip locales that already got a translation while this job waited.
-  const targets: UgcLocale[] = [];
-  for (const target of job.targets) {
-    const cached = await lookupUgcTranslations([job.hash], target);
-    if (!cached.has(job.hash)) targets.push(target);
+const FAILED_KEY_PREFIX = 'nearcade:ugc:failed:';
+const FAILED_COOLDOWN_SECONDS = 60 * 60;
+
+/**
+ * `hash:locale` keys readers should keep waiting on: queued (or running at
+ * the head) and not yet stalled past READER_WAIT_MAX_ATTEMPTS. A job leaves
+ * the list only after its translations are persisted, so "absent from both
+ * the cache and this set" means no translation is coming soon for that key.
+ * Empty when nothing drains the queue or Redis is unreachable — readers then
+ * stop waiting. Never throws.
+ */
+export const queuedUgcTranslationKeys = async (): Promise<Set<string>> => {
+  if (!UGC_TRANSLATION_ENABLED || !isUgcAiConfigured()) return new Set();
+  try {
+    await ensureConnected();
+    const entries = await redis.lRange(TRANSLATION_JOB_LIST_KEY, 0, -1);
+    return new Set(entries.flatMap((entry) => queuedJobKeys(entry, true)));
+  } catch (err) {
+    console.error('[UGCTranslate] Queue inspection failed:', err);
+    return new Set();
   }
-  if (targets.length === 0) {
-    return;
+};
+
+/**
+ * Snapshot of all hashes currently sitting in the translation queue, mapped to
+ * their queued target locales. Used by the admin UGC list filter and status
+ * badges. Never throws.
+ */
+export const getQueuedUgcTranslationMap = async (): Promise<Map<string, UgcLocale[]>> => {
+  const out = new Map<string, UgcLocale[]>();
+  try {
+    await ensureConnected();
+    const entries = await redis.lRange(TRANSLATION_JOB_LIST_KEY, 0, -1);
+    for (const raw of entries) {
+      try {
+        const job = JSON.parse(raw) as TranslationJob;
+        if (!job?.hash || !Array.isArray(job.targets) || job.targets.length === 0) continue;
+        const existing = out.get(job.hash) ?? [];
+        for (const target of job.targets) {
+          if (!existing.includes(target)) existing.push(target);
+        }
+        out.set(job.hash, existing);
+      } catch {
+        // Ignore malformed queue entries.
+      }
+    }
+  } catch (err) {
+    console.error('[UGCTranslate] Queue map inspection failed:', err);
   }
+  return out;
+};
+
+/**
+ * Enqueue translation work for (hash, source text) pairs the reader's locale
+ * has no cached translation for. Dedupes against the cache and existing
+ * queued/in-flight entries. The queue length is capped: the enqueue path is
+ * reachable from an unauthenticated endpoint, and a flood must never turn
+ * into unbounded backend work.
+ *
+ * Returns the `hash:locale` keys that are queued once this call returns
+ * (freshly pushed or already waiting) — callers use it to tell readers which
+ * misses are worth waiting for. Never throws.
+ */
+const TRANSLATION_QUEUE_MAX_LENGTH = 200;
+
+export const enqueueUgcTranslations = async (
+  requests: { hash: string; text: string; target: UgcLocale; type?: UgcContentType }[]
+): Promise<Set<string>> => {
+  const queuedKeys = new Set<string>();
+  // Site-wide switch — see UGC_TRANSLATION_ENABLED in constants.ts.
+  if (!UGC_TRANSLATION_ENABLED) return queuedKeys;
+  if (!isUgcAiConfigured() || requests.length === 0) return queuedKeys;
+
+  try {
+    await ensureConnected();
+
+    const entries = await redis.lRange(TRANSLATION_JOB_LIST_KEY, 0, -1);
+    // Dedupe against everything queued, but only report jobs still worth
+    // waiting for.
+    const inQueue = new Set(entries.flatMap((entry) => queuedJobKeys(entry)));
+    for (const entry of entries) {
+      for (const key of queuedJobKeys(entry, true)) queuedKeys.add(key);
+    }
+
+    // Dedupe against the durable cache — one batched read per target locale
+    // (callers may pass the same hash for several locales).
+    const byTarget = new Map<UgcLocale, Set<string>>();
+    const textByHash = new Map<string, string>();
+    const typeByHash = new Map<string, UgcContentType>();
+    for (const { hash, text, target, type } of requests) {
+      textByHash.set(hash, text);
+      if (type && !typeByHash.has(hash)) typeByHash.set(hash, type);
+      const hashes = byTarget.get(target) ?? new Set<string>();
+      hashes.add(hash);
+      byTarget.set(target, hashes);
+    }
+    const fresh = new Map<string, TranslationJob>();
+    for (const [target, hashes] of byTarget) {
+      const cached = await lookupUgcTranslations([...hashes], target);
+      const candidates = [...hashes].filter(
+        (hash) => !cached.has(hash) && !inQueue.has(translationCacheKey(hash, target))
+      );
+      if (candidates.length === 0) continue;
+      const cooling = await redis.mGet(
+        candidates.map((hash) => FAILED_KEY_PREFIX + translationCacheKey(hash, target))
+      );
+      for (const [index, hash] of candidates.entries()) {
+        if (cooling[index] !== null) continue;
+        const job = fresh.get(hash);
+        if (job) job.targets.push(target);
+        else {
+          const type = typeByHash.get(hash);
+          fresh.set(hash, {
+            hash,
+            text: textByHash.get(hash) ?? '',
+            targets: [target],
+            ...(type ? { type } : {})
+          });
+        }
+      }
+    }
+    if (fresh.size === 0) return queuedKeys;
+
+    if (entries.length >= TRANSLATION_QUEUE_MAX_LENGTH) {
+      console.warn(
+        `[UGCTranslate] Queue at capacity (${entries.length} >= ${TRANSLATION_QUEUE_MAX_LENGTH}); dropping ${fresh.size} job(s)`
+      );
+      return queuedKeys;
+    }
+
+    const jobs = [...fresh.values()].slice(0, TRANSLATION_QUEUE_MAX_LENGTH - entries.length);
+    await redis.rPush(
+      TRANSLATION_JOB_LIST_KEY,
+      jobs.map((job) => JSON.stringify(job))
+    );
+    for (const job of jobs) {
+      for (const target of job.targets) queuedKeys.add(translationCacheKey(job.hash, target));
+    }
+    console.log(`[UGCTranslate] Enqueued ${jobs.length} translation job(s)`);
+    wakeTranslationDrain();
+  } catch (err) {
+    console.error('[UGCTranslate] Enqueue failed:', err);
+  }
+  return queuedKeys;
+};
+
+const ADMIN_TRANSLATION_QUEUE_MAX_LENGTH = 5000;
+
+/**
+ * Admin-initiated proactive translation dispatch. Mirrors `dispatchUgcAuditJobs`:
+ * clears failure cooldowns for the requested `(hash, target)` pairs, optionally
+ * invalidates existing cache entries (`force`), dedupes against queued jobs,
+ * pushes work onto `TRANSLATION_JOB_LIST_KEY`, and wakes the drain loop.
+ *
+ * Returns the number of unique hashes freshly enqueued.
+ */
+export const dispatchUgcTranslationJobs = async (
+  items: { hash: string; text: string; type?: UgcContentType }[],
+  targets: UgcLocale[],
+  options: { force?: boolean } = {}
+): Promise<number> => {
+  const uniqueTargets = [...new Set(targets)];
+  if (!UGC_TRANSLATION_ENABLED || !isUgcAiConfigured()) return 0;
+  if (items.length === 0 || uniqueTargets.length === 0) return 0;
+
+  const textByHash = new Map<string, string>();
+  const typeByHash = new Map<string, UgcContentType>();
+  for (const { hash, text, type } of items) {
+    if (hash && text.trim() && !textByHash.has(hash)) {
+      textByHash.set(hash, text);
+    }
+    if (hash && type && !typeByHash.has(hash)) {
+      typeByHash.set(hash, type);
+    }
+  }
+  if (textByHash.size === 0) return 0;
+
+  await ensureConnected();
+
+  const hashes = [...textByHash.keys()];
+
+  // Clear failure cooldown markers so previously failed items can be retried.
+  const cooldownKeys = hashes.flatMap((hash) =>
+    uniqueTargets.map((target) => FAILED_KEY_PREFIX + translationCacheKey(hash, target))
+  );
+  for (let i = 0; i < cooldownKeys.length; i += 500) {
+    await redis.del(cooldownKeys.slice(i, i + 500));
+  }
+
+  if (options.force) {
+    await invalidateUgcTranslations(
+      hashes.flatMap((hash) => uniqueTargets.map((lang) => ({ hash, lang })))
+    );
+  }
+
+  const entries = await redis.lRange(TRANSLATION_JOB_LIST_KEY, 0, -1);
+  const inQueue = new Set(entries.flatMap((entry) => queuedJobKeys(entry)));
+
+  const fresh = new Map<string, TranslationJob>();
+  for (const target of uniqueTargets) {
+    const cached = options.force
+      ? new Map<string, string>()
+      : await lookupUgcTranslations(hashes, target);
+    for (const hash of hashes) {
+      if (cached.has(hash) || inQueue.has(translationCacheKey(hash, target))) continue;
+      const job = fresh.get(hash);
+      if (job) job.targets.push(target);
+      else {
+        const type = typeByHash.get(hash);
+        fresh.set(hash, {
+          hash,
+          text: textByHash.get(hash) ?? '',
+          targets: [target],
+          ...(type ? { type } : {})
+        });
+      }
+    }
+  }
+
+  if (fresh.size === 0) return 0;
+
+  const available = Math.max(0, ADMIN_TRANSLATION_QUEUE_MAX_LENGTH - entries.length);
+  if (available === 0) return 0;
+
+  const jobs = [...fresh.values()].slice(0, available);
+  await redis.rPush(
+    TRANSLATION_JOB_LIST_KEY,
+    jobs.map((job) => JSON.stringify(job))
+  );
+  console.log(
+    `[UGCTranslate] Admin dispatched ${jobs.length} translation job(s) for [${uniqueTargets.join(', ')}]${options.force ? ' (force)' : ''}`
+  );
+  wakeTranslationDrain();
+  return jobs.length;
+};
+
+/**
+ * Batch sizing for `/v1/translate`. The Worker accepts up to 32 items per
+ * request and reserves up to 20 free-API calls (40 with 1 retry each), so we
+ * pack fresh short jobs within those bounds while keeping oversize (>900 chars)
+ * and retrying jobs isolated so one slow/failing entry never stalls a batch.
+ */
+const TRANSLATION_BATCH_MAX_ITEMS = 20;
+const TRANSLATION_BATCH_MAX_CHUNKS = 16;
+const TRANSLATION_OVERSIZE_CHARS = 900;
+const TRANSLATION_FREE_CHUNK_CHARS = 450;
+
+const estimateFreeChunks = (text: string): number =>
+  Math.max(1, Math.ceil(text.length / TRANSLATION_FREE_CHUNK_CHARS));
+
+interface PlannedJob {
+  job: TranslationJob;
+  missingTargets: UgcLocale[];
+}
+
+/**
+ * Resolve which targets of each candidate job are still absent from the
+ * cache, using one batched lookup per distinct target locale.
+ */
+const findMissingTargets = async (jobs: TranslationJob[]): Promise<UgcLocale[][]> => {
+  const byTarget = new Map<UgcLocale, Set<string>>();
+  for (const job of jobs) {
+    for (const target of job.targets) {
+      const set = byTarget.get(target) ?? new Set<string>();
+      set.add(job.hash);
+      byTarget.set(target, set);
+    }
+  }
+  const cachedByTarget = new Map<UgcLocale, Map<string, string>>();
+  await Promise.all(
+    [...byTarget.entries()].map(async ([target, hashes]) => {
+      cachedByTarget.set(target, await lookupUgcTranslations([...hashes], target));
+    })
+  );
+  return jobs.map((job) =>
+    job.targets.filter((target) => !cachedByTarget.get(target)?.has(job.hash))
+  );
+};
+
+/**
+ * Run a batch of translation jobs in a single `/v1/translate` Worker call and
+ * persist every resulting `(hash, target)` entry (including negative cache
+ * hits and the detected ISO 639-1 `sourceLang`). Throws on incomplete or
+ * failed Worker responses.
+ */
+const runUgcTranslationBatch = async (planned: PlannedJob[]): Promise<void> => {
+  const typeByHash = new Map<string, UgcContentType>();
+  const missingTypeHashes: string[] = [];
+  for (const entry of planned) {
+    if (entry.job.type) {
+      typeByHash.set(entry.job.hash, entry.job.type);
+    } else {
+      missingTypeHashes.push(entry.job.hash);
+    }
+  }
+  if (missingTypeHashes.length > 0) {
+    try {
+      const rows = await mongo
+        .db()
+        .collection<{ hash: string; type?: UgcContentType }>(ENTRIES_COLLECTION)
+        .find({ hash: { $in: missingTypeHashes } }, { projection: { hash: 1, type: 1 } })
+        .toArray();
+      for (const row of rows) {
+        if (row.type && !typeByHash.has(row.hash)) {
+          typeByHash.set(row.hash, row.type);
+        }
+      }
+    } catch (err) {
+      console.warn('[UGCTranslate] Entry type lookup failed (proceeding without type):', err);
+    }
+  }
+
+  const dispatch: { hash: string; target: UgcLocale; text: string; type?: UgcContentType }[] = [];
+  for (const entry of planned) {
+    const type = typeByHash.get(entry.job.hash);
+    for (const target of entry.missingTargets) {
+      dispatch.push({ hash: entry.job.hash, target, text: entry.job.text, type });
+    }
+  }
+  if (dispatch.length === 0) return;
 
   const response = await callUgcAi<{
     results?: { lang: string; text: string | null }[];
     model: string;
+    backendLabel?: string | null;
   }>('/v1/translate', {
-    items: targets.map((target) => ({ text: job.text, target }))
+    items: dispatch.map(({ text, target, type }) => ({
+      text,
+      target,
+      ...(type ? { type, kind: ugcTypeKind(type) } : {})
+    }))
   });
   await addUgcNeuronUsage(response?.neurons);
 
   const results = response?.results;
   // The Worker is length-preserving by contract; a short response would
   // silently negative-cache locales the Worker never answered.
-  if (!results || !response?.model || results.length !== targets.length) {
+  if (!results || !response?.model || results.length !== dispatch.length) {
     throw new Error('translate worker returned no/incomplete results');
   }
   const model = response.model;
+  const backendLabel = response.backendLabel ?? undefined;
 
-  for (let index = 0; index < targets.length; index++) {
-    const target = targets[index];
-    const translated = results[index]?.text;
-    // `null` from the Worker = identity/untranslatable. Cache it as an empty
-    // string (negative entry) so waiting clients settle as 'none' and this
-    // hash:locale is never re-enqueued.
-    await persistUgcTranslation(job.hash, target, translated ?? '', model);
-  }
-  console.log(`[UGCTranslate] Job done: ${job.hash} → ${targets.join(', ')}`);
+  await Promise.all(
+    dispatch.map(({ hash, target }, index) => {
+      const outcome = results[index];
+      // `null` from the Worker = identity/untranslatable. Cache it as an empty
+      // string (negative entry) so waiting clients settle as 'none' and this
+      // hash:locale is never re-enqueued.
+      return persistUgcTranslation(
+        hash,
+        target,
+        outcome?.text ?? '',
+        model,
+        outcome?.lang,
+        backendLabel
+      );
+    })
+  );
+  console.log(
+    `[UGCTranslate] Batch done: ${planned.length} job(s), ${dispatch.length} item(s) via ${model}`
+  );
 };
 
 /**
- * Process queued translation jobs. A job leaves the queue ONLY after it
- * finishes and every target translation has been written to the cache — while
- * the (per-locale, multi-phase) Worker round-trips are running the job stays
- * tracked at the head of the queue. A failing head is rotated to the tail and
- * retried on a later tick, up to TRANSLATION_JOB_MAX_ATTEMPTS (reached on the
- * 20th failure — retries happen once per visit to the head, so wall-clock
- * time to exhaust them grows with queue depth) — after that it is dropped
- * WITHOUT a negative cache entry, so a later reader miss naturally
- * re-enqueues it (in-flight dedupe keeps the outage window bounded). Returns
- * the number of jobs fully completed.
+ * Handle a failed head job: drop with an hour-long cooldown once retries are
+ * exhausted, otherwise rotate atomically to the tail so later jobs proceed.
+ */
+const failHeadTranslationJob = async (job: TranslationJob, err: unknown): Promise<void> => {
+  const attempts = (job.attempts ?? 0) + 1;
+  if (attempts >= TRANSLATION_JOB_MAX_ATTEMPTS) {
+    console.error(
+      `[UGCTranslate] Dropping job ${job.hash} after ${attempts} failed ticks (backend likely down)`
+    );
+    const cooldown = redis.multi().lPop(TRANSLATION_JOB_LIST_KEY);
+    for (const target of job.targets) {
+      cooldown.set(FAILED_KEY_PREFIX + translationCacheKey(job.hash, target), '1', {
+        EX: FAILED_COOLDOWN_SECONDS
+      });
+    }
+    await cooldown.exec();
+    return;
+  }
+  console.error(`[UGCTranslate] Job failed (attempt ${attempts}):`, err);
+  // Rotate the failing head to the tail so later jobs can proceed. Atomic, so
+  // readers checking queue membership never see the job vanish mid-rotation.
+  await redis
+    .multi()
+    .lPop(TRANSLATION_JOB_LIST_KEY)
+    .rPush(TRANSLATION_JOB_LIST_KEY, JSON.stringify({ ...job, attempts } satisfies TranslationJob))
+    .exec();
+};
+
+/**
+ * Process queued translation jobs in batches. Jobs stay at the head of the
+ * Redis list while in-flight and leave ONLY after their translations have been
+ * persisted — preserving `queuedUgcTranslationKeys()` accuracy. When a
+ * multi-job batch fails, each job in that prefix is retried individually so
+ * one bad or oversize entry never penalizes healthy siblings.
  *
  * The Neuron budget deliberately does NOT gate this queue: both translation
  * backends are free (Index-Translate-9B via the official API / self-host), so
  * a heavy audit day must not stall translations. The budget still gates the
  * audit loop below.
- *
- * The caller (hooks init loop) invokes this in a setInterval.
  */
 const TRANSLATION_JOB_MAX_ATTEMPTS = 20;
 
-export const processUgcTranslationJobs = async (limit = 10): Promise<number> => {
+export const processUgcTranslationJobs = async (maxBatches = 20): Promise<number> => {
   if (!isUgcAiConfigured()) return 0;
 
   let processed = 0;
   try {
     await ensureConnected();
-    for (let index = 0; index < limit; index++) {
-      const head = await redis.lIndex(TRANSLATION_JOB_LIST_KEY, 0);
-      if (!head) break;
-      let job: TranslationJob | null = null;
+    const initialLength = await redis.lLen(TRANSLATION_JOB_LIST_KEY);
+    if (initialLength === 0) return 0;
+
+    // Bound inspection to one pass over the queue snapshot (plus freshly added
+    // items when batches succeed) so a queue containing only failing jobs
+    // rotates once and yields to the 15s retry timer instead of busy-spinning.
+    let inspected = 0;
+    let batches = 0;
+    let hadFailure = false;
+
+    while (batches < maxBatches) {
+      if (hadFailure && inspected >= initialLength) break;
+
+      const rawSlice = await redis.lRange(
+        TRANSLATION_JOB_LIST_KEY,
+        0,
+        TRANSLATION_BATCH_MAX_ITEMS - 1
+      );
+      if (rawSlice.length === 0) break;
+
+      // Drop malformed head entries before assembling a batch.
+      let headJob: TranslationJob | null = null;
       try {
-        job = JSON.parse(head) as TranslationJob;
+        headJob = JSON.parse(rawSlice[0]) as TranslationJob;
       } catch {
-        // Malformed head — drop it and continue.
+        headJob = null;
+      }
+      if (!headJob?.hash || !headJob.text || !Array.isArray(headJob.targets)) {
         await redis.lPop(TRANSLATION_JOB_LIST_KEY);
+        inspected++;
         continue;
       }
-      if (!job?.hash || !job.text) {
-        await redis.lPop(TRANSLATION_JOB_LIST_KEY);
-        continue;
+
+      // Parse the contiguous valid prefix up to the batch window.
+      const parsedJobs: TranslationJob[] = [];
+      for (const raw of rawSlice) {
+        try {
+          const parsed = JSON.parse(raw) as TranslationJob;
+          if (!parsed?.hash || !parsed.text || !Array.isArray(parsed.targets)) break;
+          parsedJobs.push(parsed);
+        } catch {
+          break;
+        }
       }
-      try {
-        await runUgcTranslationJob(job);
-      } catch (err) {
-        const attempts = (job.attempts ?? 0) + 1;
-        if (attempts >= TRANSLATION_JOB_MAX_ATTEMPTS) {
-          console.error(
-            `[UGCTranslate] Dropping job ${job.hash} after ${attempts} failed ticks (backend likely down)`
-          );
-          await redis.lPop(TRANSLATION_JOB_LIST_KEY);
+
+      const missingPerJob = await findMissingTargets(parsedJobs);
+
+      // Pack a contiguous prefix starting at index 0.
+      const batch: PlannedJob[] = [];
+      let totalItems = 0;
+      let totalChunks = 0;
+
+      for (let i = 0; i < parsedJobs.length; i++) {
+        const job = parsedJobs[i];
+        const missingTargets = missingPerJob[i];
+
+        // Already-cached job: include cleanly so it gets trimmed off the head.
+        if (missingTargets.length === 0) {
+          batch.push({ job, missingTargets });
           continue;
         }
-        console.error(`[UGCTranslate] Job failed (attempt ${attempts}):`, err);
-        // Rotate the failing head to the tail so later jobs can proceed.
-        await redis.lPop(TRANSLATION_JOB_LIST_KEY);
-        await redis.rPush(
-          TRANSLATION_JOB_LIST_KEY,
-          JSON.stringify({ ...job, attempts } satisfies TranslationJob)
-        );
+
+        const isIsolated = job.text.length > TRANSLATION_OVERSIZE_CHARS || (job.attempts ?? 0) > 0;
+        const jobItems = missingTargets.length;
+        const jobChunks = estimateFreeChunks(job.text) * jobItems;
+
+        if (isIsolated) {
+          if (batch.some((entry) => entry.missingTargets.length > 0)) break;
+          batch.push({ job, missingTargets });
+          totalItems += jobItems;
+          totalChunks += jobChunks;
+          break;
+        }
+
+        if (
+          batch.some((entry) => entry.missingTargets.length > 0) &&
+          (totalItems + jobItems > TRANSLATION_BATCH_MAX_ITEMS ||
+            totalChunks + jobChunks > TRANSLATION_BATCH_MAX_CHUNKS)
+        ) {
+          break;
+        }
+
+        batch.push({ job, missingTargets });
+        totalItems += jobItems;
+        totalChunks += jobChunks;
+      }
+
+      const takeCount = batch.length;
+      if (takeCount === 0) break;
+
+      // Fast path: every job in the prefix was already satisfied in cache.
+      if (totalItems === 0) {
+        await redis.lTrim(TRANSLATION_JOB_LIST_KEY, takeCount, -1);
+        inspected += takeCount;
         continue;
       }
-      // Success — only now does the job leave the queue.
-      await redis.lPop(TRANSLATION_JOB_LIST_KEY);
-      processed++;
+
+      batches++;
+      try {
+        await runUgcTranslationBatch(batch);
+        await redis.lTrim(TRANSLATION_JOB_LIST_KEY, takeCount, -1);
+        processed += takeCount;
+        inspected += takeCount;
+      } catch (batchErr) {
+        if (takeCount === 1) {
+          await failHeadTranslationJob(batch[0].job, batchErr);
+          hadFailure = true;
+          inspected += 1;
+          continue;
+        }
+
+        // Isolate the failing item(s) within a multi-job batch so healthy
+        // siblings still land without bumping their retry counters.
+        console.warn(
+          `[UGCTranslate] Batch of ${takeCount} failed; falling back to per-job execution:`,
+          batchErr
+        );
+        for (const entry of batch) {
+          if (entry.missingTargets.length === 0) {
+            await redis.lPop(TRANSLATION_JOB_LIST_KEY);
+            inspected++;
+            continue;
+          }
+          try {
+            await runUgcTranslationBatch([entry]);
+            await redis.lPop(TRANSLATION_JOB_LIST_KEY);
+            processed++;
+          } catch (itemErr) {
+            await failHeadTranslationJob(entry.job, itemErr);
+            hadFailure = true;
+          }
+          inspected++;
+        }
+      }
     }
   } catch (err) {
     console.error('[UGCTranslate] Failed to drain jobs:', err);
@@ -431,51 +797,117 @@ export const reconcileStuckAuditJobs = async (limit = 200): Promise<number> => {
 };
 
 /**
- * Single entry point for the background UGC job loop — the translation
- * queue plus the durable Tier-1 moderation queue. Call ONCE from the app's
- * ServerInit (`hooks.server.ts`); the interval is unref'd so it never keeps
- * the process alive on its own.
+ * Single entry point for the background UGC job loops — translation and
+ * Tier-1 moderation run as independent single-flight loops so a slow
+ * translation never delays moderation (and vice versa).
  *
- * Ticks are guarded against reentrancy: a single translate call can now span
- * minutes (long items on the self-host backend), far longer than the 15s
- * interval, and the queue's peek/pop protocol is NOT safe to run
- * concurrently — overlapping ticks would double-call the head job and pop a
- * job they never ran. A skipped interval is harmless; an overlapping tick is
- * not. Audit jobs run FIRST so moderation latency never waits behind a long
- * translation call.
+ * Translation is event-driven: `enqueueUgcTranslations` wakes the drain loop
+ * after a brief coalesce window so bursts from one page load batch together,
+ * backed by the 15s interval for retries and external producers.
  */
+const UGC_JOBS_STARTED = Symbol.for('nearcade.ugc.jobsStarted');
+const UGC_JOBS_CLEANUP = Symbol.for('nearcade.ugc.jobsCleanup');
+const UGC_TRANSLATION_WAKE = Symbol.for('nearcade.ugc.translationWake');
+/** Coalesce bursts of reader misses on the same page into one Worker batch. */
+const TRANSLATION_WAKE_COALESCE_MS = 150;
+
+type UgcGlobalRegistry = typeof globalThis & {
+  [UGC_JOBS_STARTED]?: boolean;
+  [UGC_JOBS_CLEANUP]?: () => void;
+  [UGC_TRANSLATION_WAKE]?: () => void;
+};
+
+let translationRunning = false;
+let translationWakeQueued = false;
+let translationWakeTimer: ReturnType<typeof setTimeout> | null = null;
+
+const runTranslationDrain = async (): Promise<void> => {
+  if (translationRunning) {
+    translationWakeQueued = true;
+    return;
+  }
+  translationRunning = true;
+  try {
+    do {
+      translationWakeQueued = false;
+      try {
+        await processUgcTranslationJobs();
+      } catch (err) {
+        // Never let the job loop take down the process.
+        console.error('[UGCTranslate] Background loop error:', err);
+      }
+    } while (translationWakeQueued);
+  } finally {
+    translationRunning = false;
+  }
+};
+
+const scheduleTranslationWake = (): void => {
+  if (translationRunning) {
+    translationWakeQueued = true;
+    return;
+  }
+  if (translationWakeTimer) return;
+  translationWakeTimer = setTimeout(() => {
+    translationWakeTimer = null;
+    void runTranslationDrain();
+  }, TRANSLATION_WAKE_COALESCE_MS);
+  if (typeof translationWakeTimer.unref === 'function') translationWakeTimer.unref();
+};
+
+const wakeTranslationDrain = (): void => {
+  const registry = globalThis as UgcGlobalRegistry;
+  registry[UGC_TRANSLATION_WAKE] = scheduleTranslationWake;
+  scheduleTranslationWake();
+};
+
 export const startUgcBackgroundJobs = (): void => {
-  let ticks = 0;
-  let running = false;
-  const tick = async (): Promise<void> => {
-    if (running) return;
-    running = true;
+  // Dev re-runs server init on HMR; replace prior timers if already started.
+  const registry = globalThis as UgcGlobalRegistry;
+  if (registry[UGC_JOBS_STARTED] && !registry[UGC_JOBS_CLEANUP]) {
+    registry[UGC_TRANSLATION_WAKE] = scheduleTranslationWake;
+    return;
+  }
+  registry[UGC_JOBS_CLEANUP]?.();
+  registry[UGC_JOBS_STARTED] = true;
+
+  // --- Audit loop (independent single-flight) ---
+  let auditTicks = 0;
+  let auditRunning = false;
+  const runAuditTick = async (): Promise<void> => {
+    if (auditRunning) return;
+    auditRunning = true;
     try {
       // Every ~2 minutes, repair Mongo `queued` rows whose Redis jobs were lost.
-      if (ticks % 8 === 0) {
+      if (auditTicks % 8 === 0) {
         try {
           await reconcileStuckAuditJobs();
         } catch (err) {
           console.error('[UGCAudit] Reconcile loop error:', err);
         }
       }
-      ticks++;
+      auditTicks++;
       try {
         await processUgcAuditJobs();
       } catch (err) {
         console.error('[UGCAudit] Background loop error:', err);
       }
-      try {
-        await processUgcTranslationJobs(5);
-      } catch (err) {
-        // Never let the job loop take down the process.
-        console.error('[UGCTranslate] Background loop error:', err);
-      }
     } finally {
-      running = false;
+      auditRunning = false;
     }
   };
-  void tick();
-  const ugcJobTimer = setInterval(() => void tick(), UGC_JOB_INTERVAL_MS);
-  if (typeof ugcJobTimer.unref === 'function') ugcJobTimer.unref();
+
+  registry[UGC_TRANSLATION_WAKE] = scheduleTranslationWake;
+
+  void runAuditTick();
+  void runTranslationDrain();
+  const auditTimer = setInterval(() => void runAuditTick(), UGC_JOB_INTERVAL_MS);
+  if (typeof auditTimer.unref === 'function') auditTimer.unref();
+  const translationTimer = setInterval(() => void runTranslationDrain(), UGC_JOB_INTERVAL_MS);
+  if (typeof translationTimer.unref === 'function') translationTimer.unref();
+
+  registry[UGC_JOBS_CLEANUP] = () => {
+    clearInterval(auditTimer);
+    clearInterval(translationTimer);
+  };
 };

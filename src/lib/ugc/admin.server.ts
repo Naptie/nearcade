@@ -2,12 +2,19 @@ import mongo from '$lib/db/index.server';
 import { ObjectId } from 'mongodb';
 import { resolve } from '$app/paths';
 import { ENTRIES_COLLECTION } from './entries.server';
+import { TRANSLATIONS_COLLECTION } from './translate.server';
+import { getQueuedUgcTranslationMap } from './jobs.server';
 import {
+  UGC_LOCALES,
   ugcTypeKind,
   type UgcContentType,
   type UgcEntryAuditStatus,
   type UgcEntryRecord,
-  type UgcHashSummary
+  type UgcHashSummary,
+  type UgcHashTranslationSummary,
+  type UgcLocale,
+  type UgcTranslationRecord,
+  type UgcTranslationStatusFilter
 } from './types';
 
 /**
@@ -181,4 +188,103 @@ export const loadUgcHashSummary = async (hash: string): Promise<UgcHashSummary |
     })
     .toArray();
   return rows.length > 0 ? normalizeHashSummary(rows[0]) : null;
+};
+
+/**
+ * Mongo filter clause matching content hashes by their translation coverage.
+ * Shared by the admin UGC list loader and the `all: true` batch action path so
+ * "select all matching" operates on the exact same set the admin is viewing.
+ */
+export const ugcAdminTranslationHashFilter = async (
+  db: ReturnType<typeof mongo.db>,
+  translationStatus: string | undefined,
+  queuedMap?: Map<string, UgcLocale[]>
+): Promise<Record<string, unknown> | null> => {
+  const status = (translationStatus || 'all') as UgcTranslationStatusFilter;
+  if (status === 'all') return null;
+
+  if (status === 'queued') {
+    const map = queuedMap ?? (await getQueuedUgcTranslationMap());
+    return { hash: { $in: [...map.keys()] } };
+  }
+
+  const grouped = await db
+    .collection<UgcTranslationRecord>(TRANSLATIONS_COLLECTION)
+    .aggregate<{ _id: string; langs: UgcLocale[] }>(
+      [{ $group: { _id: '$hash', langs: { $addToSet: '$lang' } } }],
+      { allowDiskUse: true }
+    )
+    .toArray();
+
+  if (status === 'untranslated') {
+    const anyCached = grouped.map((row) => row._id);
+    return anyCached.length > 0 ? { hash: { $nin: anyCached } } : null;
+  }
+
+  if (status === 'translated') {
+    const fullHashes = grouped
+      .filter((row) => row.langs.length >= UGC_LOCALES.length)
+      .map((row) => row._id);
+    return { hash: { $in: fullHashes } };
+  }
+
+  if (status === 'partial') {
+    const partialHashes = grouped
+      .filter((row) => row.langs.length > 0 && row.langs.length < UGC_LOCALES.length)
+      .map((row) => row._id);
+    return { hash: { $in: partialHashes } };
+  }
+
+  return null;
+};
+
+/**
+ * Batched translation status lookup for a page of content hashes: one Mongo
+ * query + the Redis queue snapshot.
+ */
+export const loadUgcHashTranslationSummaries = async (
+  db: ReturnType<typeof mongo.db>,
+  hashes: string[],
+  queuedMap?: Map<string, UgcLocale[]>
+): Promise<Map<string, UgcHashTranslationSummary>> => {
+  const result = new Map<string, UgcHashTranslationSummary>();
+  if (hashes.length === 0) return result;
+
+  const [records, queue] = await Promise.all([
+    db
+      .collection<UgcTranslationRecord>(TRANSLATIONS_COLLECTION)
+      .find({ hash: { $in: hashes } }, { projection: { hash: 1, lang: 1, text: 1, sourceLang: 1 } })
+      .toArray(),
+    queuedMap ? Promise.resolve(queuedMap) : getQueuedUgcTranslationMap()
+  ]);
+
+  const ensure = (hash: string): UgcHashTranslationSummary => {
+    let summary = result.get(hash);
+    if (!summary) {
+      summary = { sourceLang: null, locales: {} };
+      result.set(hash, summary);
+    }
+    return summary;
+  };
+
+  for (const record of records) {
+    const summary = ensure(record.hash);
+    if (!summary.sourceLang && record.sourceLang) {
+      summary.sourceLang = record.sourceLang;
+    }
+    summary.locales[record.lang] = record.text ? 'translated' : 'skipped';
+  }
+
+  for (const hash of hashes) {
+    const queuedTargets = queue.get(hash);
+    if (!queuedTargets?.length) continue;
+    const summary = ensure(hash);
+    for (const target of queuedTargets) {
+      if (!summary.locales[target]) {
+        summary.locales[target] = 'queued';
+      }
+    }
+  }
+
+  return result;
 };

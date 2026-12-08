@@ -180,7 +180,8 @@ const ugcAuditQueueItemSchema = z.object({
 const ugcTranslationQueueItemSchema = z.object({
   hash: z.string(),
   targets: z.array(z.string()),
-  text: z.string()
+  text: z.string(),
+  attempts: z.number().int().min(0).optional()
 });
 
 // ── Users ──────────────────────────────────────────────────────────────────

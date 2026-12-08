@@ -541,17 +541,11 @@
                   {m.club_introduction()}
                 </div>
                 <div class="text-sm leading-relaxed wrap-break-word">
-                  {#if clubDataResolved?.club._t?.organization_description?.[getLocale()]}
-                    <T
-                      text={clubDataResolved.club.description}
-                      field="organization_description"
-                      translation={clubDataResolved.club._t?.organization_description?.[
-                        getLocale()
-                      ]}
-                    />
-                  {:else}
-                    {clubDataResolved.club.description}
-                  {/if}
+                  <T
+                    text={clubDataResolved.club.description}
+                    field="organization_description"
+                    translation={clubDataResolved.club._t?.organization_description?.[getLocale()]}
+                  />
                 </div>
               </div>
               <div class="divider my-2"></div>
@@ -714,7 +708,7 @@
                         >
                           <div class="flex-1">
                             <h4 class="group-hover:text-accent font-medium transition-colors">
-                              {shop.name}
+                              <T text={shop.name} field="shop_name" />
                             </h4>
                             {#if shop.games && shop.games.length > 0}
                               {@const aggregatedGames = aggregateGames(shop)}
@@ -1042,7 +1036,7 @@
             {#each searchResults as shop (shop.id)}
               <div class="bg-base-200 flex items-center justify-between rounded-lg p-3">
                 <div class="flex-1">
-                  <h4 class="font-medium">{shop.name}</h4>
+                  <h4 class="font-medium"><T text={shop.name} field="shop_name" /></h4>
                   <p class="text-base-content/60 text-sm">
                     #{shop.id}
                   </p>

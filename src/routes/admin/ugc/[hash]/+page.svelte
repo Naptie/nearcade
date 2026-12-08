@@ -1,6 +1,8 @@
 <script lang="ts">
   import { m } from '$lib/paraglide/messages';
+  import { getLocale } from '$lib/paraglide/runtime';
   import { invalidateAll } from '$app/navigation';
+  import { enhance } from '$app/forms';
   import { orpc } from '$lib/api/client';
   import type { PageData } from './$types';
   import { page } from '$app/state';
@@ -14,11 +16,14 @@
     auditStatusLabel,
     ugcReasonLabel,
     isKnownUgcReason,
-    shortUgcModelName
+    shortUgcModelName,
+    ugcBackendLabel,
+    ugcLanguageLabel
   } from '$lib/ugc/labels';
-  import { topStatus, type UgcContentType } from '$lib/ugc/types';
+  import { topStatus, type UgcContentType, type UgcLocale } from '$lib/ugc/types';
   import type { UgcOccurrenceItem } from './+page.server';
   import AuditStatuses from '$lib/ugc/components/AuditStatuses.svelte';
+  import TranslateDispatchModal from '$lib/ugc/components/TranslateDispatchModal.svelte';
   import AdminPage from '$lib/components/admin/AdminPage.svelte';
   import AdminPanel from '$lib/components/admin/AdminPanel.svelte';
   import AdminPagination from '$lib/components/admin/AdminPagination.svelte';
@@ -27,6 +32,8 @@
   let { data }: { data: PageData } = $props();
 
   let busy = $state(false);
+  let invalidatedLang = $state<string | null>(null);
+  let translateOpen = $state(false);
 
   /** Live (non-removed) occurrences across the WHOLE hash, not just the page. */
   const nonRemovedTotal = $derived(
@@ -105,6 +112,25 @@
       }
       const affected = await postAction(payload);
       toast(m.admin_ugc_action_done({ count: String(affected) }), { type: 'success' });
+      await refresh();
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : m.internal_server_error());
+    } finally {
+      busy = false;
+    }
+  };
+
+  const dispatchTranslate = async (targets: UgcLocale[], force: boolean) => {
+    busy = true;
+    try {
+      const affected = await postAction({
+        action: 'dispatch_translate',
+        hashes: [data.hash],
+        targets,
+        force
+      });
+      toast(m.admin_ugc_translate_dispatched({ count: String(affected) }), { type: 'success' });
+      translateOpen = false;
       await refresh();
     } catch (err) {
       toastError(err instanceof Error ? err.message : m.internal_server_error());
@@ -273,6 +299,14 @@
       {m.admin_ugc_reaudit()}
     </button>
     <button
+      class="btn btn-info btn-soft btn-sm"
+      disabled={busy || nonRemovedTotal === 0}
+      onclick={() => (translateOpen = true)}
+    >
+      <i class="fa-solid fa-language"></i>
+      {m.admin_ugc_dispatch_translate()}
+    </button>
+    <button
       class="btn btn-error btn-soft btn-sm"
       disabled={busy || nonRemovedTotal === 0}
       onclick={() => runHashAction('remove_all')}
@@ -396,6 +430,167 @@
       </div>
     </AdminPanel>
   {/if}
+
+  <!-- Cached translations for this hash, per language -->
+  <AdminPanel padded>
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div class="flex flex-wrap items-center gap-2">
+        <h2 class="text-base-content font-semibold">{m.admin_ugc_translations()}</h2>
+        {#if data.translations.length > 0}
+          <span class="badge badge-ghost badge-sm">{data.translations.length}</span>
+        {/if}
+        {#if data.detectedSourceLang}
+          <div class="join" title="{m.admin_ugc_source_lang()}: {data.detectedSourceLang}">
+            <span class="badge text-info badge-soft badge-sm join-item gap-1">
+              <i class="fa-solid fa-language text-[0.7rem]"></i>
+              {m.admin_ugc_source_lang()}
+            </span>
+            <span class="badge badge-info badge-soft badge-sm join-item">
+              {ugcLanguageLabel(data.detectedSourceLang, getLocale())}
+            </span>
+          </div>
+        {/if}
+      </div>
+      {#if data.translations.length > 1}
+        <form
+          method="POST"
+          action="?/invalidateAll"
+          use:enhance={({ cancel }) => {
+            if (!confirm(m.admin_ugc_translations_invalidate_all_confirm())) {
+              cancel();
+              return;
+            }
+            busy = true;
+            return async ({ result }) => {
+              if (result.type !== 'success') {
+                toastError(
+                  result.type === 'failure' && typeof result.data?.message === 'string'
+                    ? result.data.message
+                    : m.internal_server_error()
+                );
+                busy = false;
+                return;
+              }
+              invalidatedLang = null;
+              toast(m.admin_ugc_translations_invalidate_done(), {
+                type: 'success',
+                icon: 'fa-broom'
+              });
+              await invalidateAll();
+              busy = false;
+            };
+          }}
+        >
+          <button type="submit" class="btn btn-error btn-soft btn-xs" disabled={busy}>
+            <i class="fa-solid fa-broom"></i>
+            {m.admin_ugc_translations_invalidate_all()}
+          </button>
+        </form>
+      {/if}
+    </div>
+    <p class="text-base-content/60 mt-1 text-sm">
+      {m.admin_ugc_translations_description()}
+    </p>
+
+    {#if data.translations.length === 0}
+      <p class="text-base-content/60 mt-4 text-sm">{m.admin_ugc_translations_none()}</p>
+    {:else}
+      <div class="mt-4 overflow-x-auto">
+        <table class="table">
+          <thead>
+            <tr>
+              <th class="w-36">{m.admin_ugc_lang_filter()}</th>
+              <th class="w-64">{m.admin_ugc_model_filter()}</th>
+              <th>{m.admin_ugc_translations()}</th>
+              <th class="w-44">{m.admin_ugc_updated()}</th>
+              <th class="w-28"></th>
+            </tr>
+          </thead>
+          <tbody>
+            {#each data.translations as translation (translation.lang)}
+              <tr class:opacity-50={invalidatedLang === translation.lang}>
+                <td>
+                  <div class="flex flex-wrap items-center gap-1">
+                    {#if translation.sourceLang}
+                      <span
+                        class="badge badge-info badge-soft badge-sm font-mono"
+                        title={ugcLanguageLabel(translation.sourceLang, getLocale())}
+                      >
+                        {translation.sourceLang.toUpperCase()}
+                      </span>
+                      <i class="fa-solid fa-arrow-right text-base-content/40 text-[0.65rem]"></i>
+                    {/if}
+                    <span class="badge badge-ghost badge-sm font-mono">
+                      {translation.lang.toUpperCase()}
+                    </span>
+                  </div>
+                </td>
+                <td>
+                  <span class="truncate text-xs" title={translation.model}>
+                    {ugcBackendLabel(translation.model, translation.backendLabel)}
+                  </span>
+                </td>
+                <td class="max-w-[28rem]">
+                  {#if translation.text}
+                    <span class="line-clamp-3 whitespace-pre-line">{translation.text}</span>
+                  {:else}
+                    <span class="badge badge-ghost badge-sm text-base-content/60 font-normal">
+                      {m.admin_ugc_translations_skipped()}
+                    </span>
+                  {/if}
+                </td>
+                <td class="text-base-content/60 text-xs">
+                  {formatDate(new Date(translation.updatedAt))}
+                </td>
+                <td>
+                  <form
+                    method="POST"
+                    action="?/invalidate"
+                    use:enhance={({ cancel }) => {
+                      if (!confirm(m.admin_ugc_translations_invalidate_confirm())) {
+                        cancel();
+                        return;
+                      }
+                      busy = true;
+                      return async ({ result }) => {
+                        if (result.type !== 'success') {
+                          toastError(
+                            result.type === 'failure' && typeof result.data?.message === 'string'
+                              ? result.data.message
+                              : m.internal_server_error()
+                          );
+                          busy = false;
+                          return;
+                        }
+                        invalidatedLang = translation.lang;
+                        toast(m.admin_ugc_translations_invalidate_done(), {
+                          type: 'success',
+                          icon: 'fa-broom'
+                        });
+                        await invalidateAll();
+                        busy = false;
+                      };
+                    }}
+                  >
+                    <input type="hidden" name="lang" value={translation.lang} />
+                    <button
+                      type="submit"
+                      class="btn btn-error btn-soft btn-xs"
+                      disabled={busy}
+                      title={m.admin_ugc_translations_invalidate()}
+                    >
+                      <i class="fa-solid fa-broom"></i>
+                      {m.admin_ugc_translations_invalidate()}
+                    </button>
+                  </form>
+                </td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+    {/if}
+  </AdminPanel>
 
   <!-- Occurrences -->
   <AdminPanel>
@@ -564,3 +759,11 @@
     {/if}
   </AdminPanel>
 </AdminPage>
+
+<TranslateDispatchModal
+  open={translateOpen}
+  count={1}
+  {busy}
+  onclose={() => (translateOpen = false)}
+  onconfirm={dispatchTranslate}
+/>

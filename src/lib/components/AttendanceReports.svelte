@@ -111,7 +111,9 @@
                   <span class="truncate">
                     {getGameTitle(game.gameId) || game.name}
                     {#if game.version}
-                      <span class="text-base-content/50">({game.version})</span>
+                      <span class="text-base-content/50">
+                        (<T text={game.version} field="game_version" />)
+                      </span>
                     {/if}
                   </span>
                   <span class="text-base-content shrink-0 font-medium">

@@ -7,6 +7,7 @@
   import { resolve } from '$app/paths';
   import { PAGINATION } from '$lib/constants';
   import { pageTitle } from '$lib/utils';
+  import T from '$lib/ugc/components/T.svelte';
   import { SvelteURLSearchParams } from 'svelte/reactivity';
 
   let { data }: { data: PageData } = $props();
@@ -188,7 +189,11 @@
                 <!-- Description -->
                 {#if club.description}
                   <p class="text-base-content/80 line-clamp-3 text-sm" title={club.description}>
-                    {@html club.descriptionHl || club.description}
+                    {#if club.descriptionHl}
+                      {@html club.descriptionHl}
+                    {:else}
+                      <T text={club.description} field="organization_description" />
+                    {/if}
                   </p>
                 {/if}
               </div>

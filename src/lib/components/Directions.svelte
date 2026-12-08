@@ -1,4 +1,5 @@
 <script lang="ts">
+  import T from '$lib/ugc/components/T.svelte';
   import { untrack } from 'svelte';
   import * as maplibregl from 'maplibre-gl';
   import type { ShopApi } from '$lib/types';
@@ -531,7 +532,9 @@
   <!-- Header -->
   <div class="bg-base-100 flex items-center justify-between gap-2 p-2 md:p-4">
     <div class="min-w-0 flex-1">
-      <h3 class="truncate text-base font-semibold not-md:ml-2 md:text-lg">{shop?.name}</h3>
+      <h3 class="truncate text-base font-semibold not-md:ml-2 md:text-lg">
+        {#if shop}<T text={shop.name} field="shop_name" />{/if}
+      </h3>
       <p class="text-base-content/70 text-sm not-md:hidden">{m.directions()}</p>
     </div>
     <div class="flex items-center gap-0.5">

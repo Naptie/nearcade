@@ -66,13 +66,60 @@ export const isKnownUgcReason = (reason: string | null | undefined): boolean =>
   !!reason && reason in UGC_REASON_LABELS;
 
 /**
- * Compact display form of a Workers AI model id (`@cf/qwen/qwen3-30b-a3b-fp8`
- * → `qwen3-30b-a3b-fp8`). Full id stays available as the badge tooltip.
+ * Compact display form of a model id (`@cf/qwen/qwen3.8-27b` → `qwen3.8-27b`).
+ * Full id stays available as the badge tooltip.
  */
 export const shortUgcModelName = (model: string | null | undefined): string => {
   if (!model) return '';
   const last = model.split('/').pop() ?? model;
   return last.replace(/^@?cf[-:]/, '') || model;
+};
+
+/**
+ * Objective backend naming for Index-Translate-9B cache entries. The model id
+ * suffix records which service served the request: `@official` (the model
+ * vendor's official free API — the model itself is the vendor's and the free
+ * tier is documented knowledge) or `@self-hosted` (the named self-hosted
+ * instance, persisted from the Worker's `/v1/translate` `backendLabel` at
+ * translation time); falls back to a generic label when unavailable.
+ */
+export const ugcBackendLabel = (
+  model: string | null | undefined,
+  selfhostInstanceLabel?: string | null
+): string => {
+  if (!model) return '';
+  const at = model.lastIndexOf('@');
+  const name = at > 0 ? model.slice(0, at) : model;
+  const source = at > 0 ? model.slice(at + 1) : '';
+  if (source === 'official') return `${name} · ${m.ugc_backend_official()}`;
+  if (source === 'self-hosted') {
+    return `${name} · ${selfhostInstanceLabel?.trim() || m.ugc_backend_selfhost_fallback()}`;
+  }
+  return model;
+};
+
+/**
+ * Localized display label for an ISO 639-1 language code (e.g. `ko` →
+ * `KO · 韩语` / `KO · Korean`), or a localized label for `'und'`.
+ */
+export const ugcLanguageLabel = (
+  code: string | null | undefined,
+  displayLocale: string
+): string => {
+  if (!code) return '';
+  const normalized = code.trim().toLowerCase();
+  if (!normalized) return '';
+  if (normalized === 'und') return m.admin_ugc_source_lang_und();
+  const upper = normalized.toUpperCase();
+  try {
+    const name = new Intl.DisplayNames([displayLocale], { type: 'language' }).of(normalized);
+    if (name && name.toLowerCase() !== normalized) {
+      return name;
+    }
+  } catch {
+    // Fall back to the bare code when the runtime cannot name it.
+  }
+  return upper;
 };
 
 /** FontAwesome icon per precise content type (admin row badges). */
@@ -108,3 +155,11 @@ export const auditStatusColor = (status: string): string =>
 
 export const auditStatusLabel = (status: string): string =>
   AUDIT_STATUSES.find((s) => s.value === status)?.label ?? status;
+
+export const TRANSLATION_STATUSES: { value: string; label: () => string }[] = [
+  { value: 'all', label: () => m.admin_ugc_translation_status_all() },
+  { value: 'untranslated', label: () => m.admin_ugc_translation_status_untranslated() },
+  { value: 'partial', label: () => m.admin_ugc_translation_status_partial() },
+  { value: 'translated', label: () => m.admin_ugc_translation_status_translated() },
+  { value: 'queued', label: () => m.admin_ugc_translation_status_queued() }
+];

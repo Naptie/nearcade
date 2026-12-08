@@ -1,5 +1,4 @@
 <script lang="ts">
-  /* eslint svelte/no-at-html-tags: "off" */
   import { m } from '$lib/paraglide/messages';
   import { toastError } from '$lib/notifications/toast.svelte';
   import {
@@ -19,7 +18,6 @@
   import ConfirmationModal from './ConfirmationModal.svelte';
   import { formatDistanceToNow } from 'date-fns';
   import { resolve } from '$app/paths';
-  import { render } from '$lib/utils/markdown';
   import { onMount, onDestroy } from 'svelte';
   import { invalidateAll } from '$app/navigation';
   import { stripPostImageMarkdownByIds } from '$lib/utils/image';
@@ -91,7 +89,6 @@
     backLabel
   }: Props = $props();
 
-  let content = $state('');
   let isVoting = $state(false);
   let newCommentContent = $state('');
   let newCommentImageIds = $state<string[]>([]);
@@ -457,8 +454,6 @@
         updatedAt: new Date()
       };
       isEditingPost = false;
-      // Re-render content
-      content = await render(localPost.content);
     } catch (error) {
       console.error('Error updating post:', error);
       alert(isApiError(error) ? error.message : m.network_error_try_again());
@@ -488,8 +483,7 @@
     }
   };
 
-  onMount(async () => {
-    content = await render(localPost.content);
+  onMount(() => {
     isPostRendered = true;
   });
 
@@ -794,7 +788,7 @@
         <div class="mb-6 space-y-4">
           {#if localPost.content}
             <div class="prose not-md:prose-sm max-w-none overflow-x-auto">
-              {@html content}
+              <T text={localPost.content} field="post" markdown />
             </div>
           {/if}
 
@@ -833,9 +827,6 @@
                         images: (localPost.images ?? []).filter((imageId) => imageId !== photo.id),
                         resolvedImages: nextResolvedImages
                       };
-                      void render(nextContent).then((html) => {
-                        content = html;
-                      });
                       if (nextResolvedImages.length === 0) {
                         showPostImages = false;
                       }
