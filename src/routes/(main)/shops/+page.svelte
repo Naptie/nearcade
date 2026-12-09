@@ -61,9 +61,22 @@
   let locating = $state(false);
 
   // Re-sync the URL-driven controls after every load (back/forward included).
+  // Only overwrite local state when the URL-derived value actually changed, so
+  // unrelated reloads (invalidations) never clobber what the user is typing.
+  // svelte-ignore state_referenced_locally
+  let syncedQuery = data.query;
+  // svelte-ignore state_referenced_locally
+  let syncedSort = data.sort;
   $effect(() => {
-    searchQuery = data.query;
-    sortValue = data.sort;
+    const { query, sort } = data;
+    if (query !== syncedQuery) {
+      syncedQuery = query;
+      searchQuery = query;
+    }
+    if (sort !== syncedSort) {
+      syncedSort = sort;
+      sortValue = sort;
+    }
   });
 
   const hasPhone = $derived(hasBoundPhone(data.user) || data.user?.userType === 'site_admin');

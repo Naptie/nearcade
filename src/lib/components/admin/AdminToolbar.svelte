@@ -3,6 +3,7 @@
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import { m } from '$lib/paraglide/messages';
+  import { inputActivity } from '$lib/utils/auto-refresh.svelte';
 
   export interface AdminFilterOption {
     value: string;
@@ -76,11 +77,17 @@
   /** True while a local edit has not yet been reflected in the URL. */
   let pending = $state(false);
   let timer: ReturnType<typeof setTimeout> | undefined;
+  /** True while a debounce timer is armed. */
+  let debouncing = false;
+  /** Monotonic id so only the latest navigation may settle `pending`. */
+  let commitSeq = 0;
 
   const sameFilters = (a: Record<string, string>, b: Record<string, string>) =>
     filters.every((filter) => (a[filter.name] ?? '') === (b[filter.name] ?? ''));
 
-  const commit = () => {
+  const commit = async () => {
+    debouncing = false;
+    const seq = ++commitSeq;
     const url = new URL(page.url);
     const trimmed = search.trim();
 
@@ -99,12 +106,22 @@
     const next = `${url.pathname}${url.search}${url.hash}`;
     const current = `${page.url.pathname}${page.url.search}${page.url.hash}`;
     if (next !== current) {
-      goto(next, { replaceState: true, keepFocus: true, noScroll: true });
+      try {
+        await goto(next, { replaceState: true, keepFocus: true, noScroll: true });
+      } catch {
+        // Navigation aborted (e.g. superseded by another one); realigned below.
+      }
     }
+
+    // Whether the navigation landed, was aborted or failed, release the local
+    // edit lock once nothing newer is queued so the URL becomes authoritative
+    // again (the reconcile effect then realigns local state with it).
+    if (seq === commitSeq && !debouncing && !composing) pending = false;
   };
 
   const scheduleCommit = () => {
     clearTimeout(timer);
+    debouncing = true;
     timer = setTimeout(commit, DEBOUNCE_MS);
   };
 
@@ -128,16 +145,17 @@
     pending = true;
     filterValues[filter.name] = value;
     clearTimeout(timer);
-    commit();
+    void commit();
   };
 
   const clearAll = () => {
     clearTimeout(timer);
+    pending = true;
     search = '';
     for (const filter of filters) {
       filterValues[filter.name] = emptyValueFor(filter);
     }
-    commit();
+    void commit();
   };
 
   // Reconcile with the URL when it changes from outside this component
@@ -145,7 +163,8 @@
   // edit is in flight the local state wins, so the cursor is never yanked.
   $effect(() => {
     const fromUrl = readFromUrl();
-    const urlCaughtUp = fromUrl.search === search && sameFilters(fromUrl.filters, filterValues);
+    const urlCaughtUp =
+      fromUrl.search === search.trim() && sameFilters(fromUrl.filters, filterValues);
 
     if (urlCaughtUp) {
       pending = false;
@@ -153,8 +172,14 @@
     }
     if (pending) return;
 
-    if (fromUrl.search !== search) search = fromUrl.search;
+    if (fromUrl.search !== search.trim()) search = fromUrl.search;
     if (!sameFilters(fromUrl.filters, filterValues)) filterValues = fromUrl.filters;
+  });
+
+  // Tell background refreshers not to invalidate while an edit is in flight.
+  $effect(() => {
+    if (!pending) return;
+    return inputActivity.hold();
   });
 
   $effect(() => () => clearTimeout(timer));

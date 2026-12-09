@@ -6,6 +6,7 @@
   import type { PageData } from './$types';
   import { adaptiveNewTab, formatDateTime, parseRelativeTime } from '$lib/utils';
   import { SvelteSet } from 'svelte/reactivity';
+  import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
   import { toast, toastError } from '$lib/notifications/toast.svelte';
   import { topStatus, UGC_CONTENT_TYPES, type UgcLocale } from '$lib/ugc/types';
   import {
@@ -195,20 +196,9 @@
 
   // Keep the entries list fresh: re-run the load every 5s (page visible) and
   // pause while a batch action request is in flight so results never race.
-  let documentVisible = $state(true);
-  $effect(() => {
-    documentVisible = !document.hidden;
-    const onVisibility = () => (documentVisible = !document.hidden);
-    document.addEventListener('visibilitychange', onVisibility);
-    return () => document.removeEventListener('visibilitychange', onVisibility);
-  });
-  $effect(() => {
-    if (!documentVisible || busy) return;
-    const interval = setInterval(async () => {
-      if (!busy) await invalidateAll();
-    }, 5000);
-    return () => clearInterval(interval);
-  });
+  // Also skipped while a search/filter edit or navigation is in flight, since
+  // an invalidation would abort that navigation and drop the user's change.
+  createAutoRefresh({ refresh: () => invalidateAll(), intervalMs: 5000, paused: () => busy });
 
   // Active jobs -----------------------------------------------------------
 
