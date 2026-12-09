@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
+  import { untrack } from 'svelte';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import { m } from '$lib/paraglide/messages';
@@ -116,7 +117,10 @@
     // Whether the navigation landed, was aborted or failed, release the local
     // edit lock once nothing newer is queued so the URL becomes authoritative
     // again (the reconcile effect then realigns local state with it).
-    if (seq === commitSeq && !debouncing && !composing) pending = false;
+    if (seq === commitSeq && !debouncing && !composing) {
+      pending = false;
+      reconcile();
+    }
   };
 
   const scheduleCommit = () => {
@@ -158,10 +162,10 @@
     void commit();
   };
 
-  // Reconcile with the URL when it changes from outside this component
-  // (deep links, browser back/forward, programmatic navigation). While a local
-  // edit is in flight the local state wins, so the cursor is never yanked.
-  $effect(() => {
+  // Align local state with the URL. Called when the URL changes from outside
+  // this component (deep links, back/forward, refreshes) and after our own
+  // navigation settles. While a local edit is in flight the local state wins.
+  const reconcile = () => {
     const fromUrl = readFromUrl();
     const urlCaughtUp =
       fromUrl.search === search.trim() && sameFilters(fromUrl.filters, filterValues);
@@ -174,6 +178,16 @@
 
     if (fromUrl.search !== search.trim()) search = fromUrl.search;
     if (!sameFilters(fromUrl.filters, filterValues)) filterValues = fromUrl.filters;
+  };
+
+  // Only the URL (and `filters` prop) are tracked here. Local state is read
+  // untracked: otherwise a keystroke re-runs this effect in a microtask before
+  // `oninput` has set `pending`, and the freshly typed text is reverted to the
+  // old URL value (the "first keystroke is swallowed" bug).
+  $effect(() => {
+    void page.url.search;
+    void filters;
+    untrack(reconcile);
   });
 
   // Tell background refreshers not to invalidate while an edit is in flight.

@@ -1,3 +1,4 @@
+import { untrack } from 'svelte';
 import { navigating } from '$app/state';
 
 /**
@@ -16,12 +17,14 @@ class InputActivity {
 
   /** Mark input as pending. Returns an idempotent release function. */
   hold(): () => void {
-    this.#holds++;
+    // untrack: this is called from inside effects; reading `#holds` there would
+    // make the effect depend on the state it writes and re-run it endlessly.
+    untrack(() => this.#holds++);
     let released = false;
     return () => {
       if (released) return;
       released = true;
-      this.#holds--;
+      untrack(() => this.#holds--);
     };
   }
 }
