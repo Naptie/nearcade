@@ -40,6 +40,80 @@ import mongo from '$lib/db/index.server';
 /** Durable translation job queue key (shared with the admin jobs monitor). */
 export const TRANSLATION_JOB_LIST_KEY = 'nearcade:ugc:jobs';
 
+// ── Cross-process lease lock (protects blue-green deploy overlap) ────────────
+
+const QUEUE_LOCK_KEY = (queue: UgcQueueName) => `nearcade:ugc:lock:${queue}`;
+/** Lease TTL: long enough to outlive a slow batch heartbeat, short enough for fast handoff after SIGKILL. */
+const QUEUE_LOCK_TTL_MS = 45_000;
+/** Heartbeat interval for extending an active lease while a drain pass is running. */
+const QUEUE_LOCK_RENEW_MS = 15_000;
+
+const RENEW_LOCK_SCRIPT = `
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('PEXPIRE', KEYS[1], ARGV[2])
+else
+  return 0
+end
+`;
+
+const RELEASE_LOCK_SCRIPT = `
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('DEL', KEYS[1])
+else
+  return 0
+end
+`;
+
+/**
+ * Acquire a per-queue Redis lease so at most one Node process drains a queue
+ * at a time (e.g. during blue-green deployments when old and new instances
+ * overlap). Returns `null` when another instance holds the lease or Redis is
+ * unavailable; otherwise runs `fn` with periodic lease renewal and releases
+ * the lock atomically on completion.
+ */
+const withUgcQueueLock = async <T>(
+  queue: UgcQueueName,
+  fn: (isLeaseValid: () => boolean) => Promise<T>
+): Promise<T | null> => {
+  await ensureConnected();
+  const key = QUEUE_LOCK_KEY(queue);
+  const token = `${process.pid}:${Date.now()}:${Math.random().toString(36).slice(2, 10)}`;
+  const acquired = await redis.set(key, token, { NX: true, PX: QUEUE_LOCK_TTL_MS });
+  if (acquired !== 'OK') return null;
+
+  let leaseValid = true;
+  const renewTimer = setInterval(() => {
+    if (!leaseValid) return;
+    void redis
+      .eval(RENEW_LOCK_SCRIPT, {
+        keys: [key],
+        arguments: [token, String(QUEUE_LOCK_TTL_MS)]
+      })
+      .then((extended) => {
+        if (Number(extended) !== 1) leaseValid = false;
+      })
+      .catch((err) => {
+        console.warn(`[UGCJobs] Failed to renew ${queue} lock:`, err);
+      });
+  }, QUEUE_LOCK_RENEW_MS);
+  if (typeof renewTimer.unref === 'function') renewTimer.unref();
+
+  try {
+    return await fn(() => leaseValid);
+  } finally {
+    clearInterval(renewTimer);
+    leaseValid = false;
+    try {
+      await redis.eval(RELEASE_LOCK_SCRIPT, {
+        keys: [key],
+        arguments: [token]
+      });
+    } catch (err) {
+      console.warn(`[UGCJobs] Failed to release ${queue} lock:`, err);
+    }
+  }
+};
+
 // ── Throughput tracking (drives the admin queue ETA) ────────────────────────
 
 export type UgcQueueName = 'audit' | 'translation';
@@ -572,149 +646,163 @@ export const processUgcTranslationJobs = async (maxBatches = 20): Promise<number
 
   let processed = 0;
   try {
-    await ensureConnected();
-    const initialLength = await redis.lLen(TRANSLATION_JOB_LIST_KEY);
-    if (initialLength === 0) return 0;
+    const result = await withUgcQueueLock('translation', async (isLeaseValid) => {
+      const initialLength = await redis.lLen(TRANSLATION_JOB_LIST_KEY);
+      if (initialLength === 0) return 0;
 
-    // Bound inspection to one pass over the queue snapshot (plus freshly added
-    // items when batches succeed) so a queue containing only failing jobs
-    // rotates once and yields to the 15s retry timer instead of busy-spinning.
-    let inspected = 0;
-    let batches = 0;
-    let hadFailure = false;
+      // Bound inspection to one pass over the queue snapshot (plus freshly added
+      // items when batches succeed) so a queue containing only failing jobs
+      // rotates once and yields to the 15s retry timer instead of busy-spinning.
+      let inspected = 0;
+      let batches = 0;
+      let hadFailure = false;
 
-    while (batches < maxBatches) {
-      if (hadFailure && inspected >= initialLength) break;
+      while (batches < maxBatches && isLeaseValid()) {
+        if (hadFailure && inspected >= initialLength) break;
 
-      const rawSlice = await redis.lRange(
-        TRANSLATION_JOB_LIST_KEY,
-        0,
-        TRANSLATION_BATCH_MAX_ITEMS - 1
-      );
-      if (rawSlice.length === 0) break;
+        const rawSlice = await redis.lRange(
+          TRANSLATION_JOB_LIST_KEY,
+          0,
+          TRANSLATION_BATCH_MAX_ITEMS - 1
+        );
+        if (rawSlice.length === 0) break;
 
-      // Drop malformed head entries before assembling a batch.
-      let headJob: TranslationJob | null = null;
-      try {
-        headJob = JSON.parse(rawSlice[0]) as TranslationJob;
-      } catch {
-        headJob = null;
-      }
-      if (!headJob?.hash || !headJob.text || !Array.isArray(headJob.targets)) {
-        await redis.lPop(TRANSLATION_JOB_LIST_KEY);
-        inspected++;
-        continue;
-      }
-
-      // Parse the contiguous valid prefix up to the batch window.
-      const parsedJobs: TranslationJob[] = [];
-      for (const raw of rawSlice) {
+        // Drop malformed head entries before assembling a batch.
+        let headJob: TranslationJob | null;
         try {
-          const parsed = JSON.parse(raw) as TranslationJob;
-          if (!parsed?.hash || !parsed.text || !Array.isArray(parsed.targets)) break;
-          parsedJobs.push(parsed);
+          headJob = JSON.parse(rawSlice[0]) as TranslationJob;
         } catch {
-          break;
+          headJob = null;
         }
-      }
-
-      const missingPerJob = await findMissingTargets(parsedJobs);
-
-      // Pack a contiguous prefix starting at index 0.
-      const batch: PlannedJob[] = [];
-      let totalItems = 0;
-      let totalChunks = 0;
-      let entityJobs = 0;
-
-      for (let i = 0; i < parsedJobs.length; i++) {
-        const job = parsedJobs[i];
-        const missingTargets = missingPerJob[i];
-
-        // Already-cached job: include cleanly so it gets trimmed off the head.
-        if (missingTargets.length === 0) {
-          batch.push({ job, missingTargets });
+        if (!headJob?.hash || !headJob.text || !Array.isArray(headJob.targets)) {
+          if (!isLeaseValid()) break;
+          await redis.lPop(TRANSLATION_JOB_LIST_KEY);
+          inspected++;
           continue;
         }
 
-        const isIsolated = job.text.length > TRANSLATION_OVERSIZE_CHARS || (job.attempts ?? 0) > 0;
-        const isEntityJob = isEntityLookupType(job.type);
-        const jobItems = missingTargets.length;
-        const jobChunks = estimateFreeChunks(job.text) * jobItems;
+        // Parse the contiguous valid prefix up to the batch window.
+        const parsedJobs: TranslationJob[] = [];
+        for (const raw of rawSlice) {
+          try {
+            const parsed = JSON.parse(raw) as TranslationJob;
+            if (!parsed?.hash || !parsed.text || !Array.isArray(parsed.targets)) break;
+            parsedJobs.push(parsed);
+          } catch {
+            break;
+          }
+        }
 
-        if (isIsolated) {
-          if (batch.some((entry) => entry.missingTargets.length > 0)) break;
+        const missingPerJob = await findMissingTargets(parsedJobs);
+
+        // Pack a contiguous prefix starting at index 0.
+        const batch: PlannedJob[] = [];
+        let totalItems = 0;
+        let totalChunks = 0;
+        let entityJobs = 0;
+
+        for (let i = 0; i < parsedJobs.length; i++) {
+          const job = parsedJobs[i];
+          const missingTargets = missingPerJob[i];
+
+          // Already-cached job: include cleanly so it gets trimmed off the head.
+          if (missingTargets.length === 0) {
+            batch.push({ job, missingTargets });
+            continue;
+          }
+
+          const isIsolated =
+            job.text.length > TRANSLATION_OVERSIZE_CHARS || (job.attempts ?? 0) > 0;
+          const isEntityJob = isEntityLookupType(job.type);
+          const jobItems = missingTargets.length;
+          const jobChunks = estimateFreeChunks(job.text) * jobItems;
+
+          if (isIsolated) {
+            if (batch.some((entry) => entry.missingTargets.length > 0)) break;
+            batch.push({ job, missingTargets });
+            totalItems += jobItems;
+            break;
+          }
+
+          if (
+            batch.some((entry) => entry.missingTargets.length > 0) &&
+            (totalItems + jobItems > TRANSLATION_BATCH_MAX_ITEMS ||
+              totalChunks + jobChunks > TRANSLATION_BATCH_MAX_CHUNKS ||
+              (isEntityJob && entityJobs + 1 > TRANSLATION_ENTITY_BATCH_MAX_JOBS))
+          ) {
+            break;
+          }
+
           batch.push({ job, missingTargets });
           totalItems += jobItems;
           totalChunks += jobChunks;
           if (isEntityJob) entityJobs++;
-          break;
         }
 
-        if (
-          batch.some((entry) => entry.missingTargets.length > 0) &&
-          (totalItems + jobItems > TRANSLATION_BATCH_MAX_ITEMS ||
-            totalChunks + jobChunks > TRANSLATION_BATCH_MAX_CHUNKS ||
-            (isEntityJob && entityJobs + 1 > TRANSLATION_ENTITY_BATCH_MAX_JOBS))
-        ) {
-          break;
-        }
+        const takeCount = batch.length;
+        if (takeCount === 0 || !isLeaseValid()) break;
 
-        batch.push({ job, missingTargets });
-        totalItems += jobItems;
-        totalChunks += jobChunks;
-        if (isEntityJob) entityJobs++;
-      }
-
-      const takeCount = batch.length;
-      if (takeCount === 0) break;
-
-      // Fast path: every job in the prefix was already satisfied in cache.
-      if (totalItems === 0) {
-        await redis.lTrim(TRANSLATION_JOB_LIST_KEY, takeCount, -1);
-        inspected += takeCount;
-        continue;
-      }
-
-      batches++;
-      try {
-        await runUgcTranslationBatch(batch);
-        await redis.lTrim(TRANSLATION_JOB_LIST_KEY, takeCount, -1);
-        await recordUgcThroughput('translation', takeCount);
-        processed += takeCount;
-        inspected += takeCount;
-      } catch (batchErr) {
-        if (takeCount === 1) {
-          await failHeadTranslationJob(batch[0].job, batchErr);
-          hadFailure = true;
-          inspected += 1;
+        // Fast path: every job in the prefix was already satisfied in cache.
+        if (totalItems === 0) {
+          await redis.lTrim(TRANSLATION_JOB_LIST_KEY, takeCount, -1);
+          inspected += takeCount;
           continue;
         }
 
-        // Isolate the failing item(s) within a multi-job batch so healthy
-        // siblings still land without bumping their retry counters.
-        console.warn(
-          `[UGCTranslate] Batch of ${takeCount} failed; falling back to per-job execution:`,
-          batchErr
-        );
-        for (const entry of batch) {
-          if (entry.missingTargets.length === 0) {
-            await redis.lPop(TRANSLATION_JOB_LIST_KEY);
-            inspected++;
+        batches++;
+        try {
+          await runUgcTranslationBatch(batch);
+          if (!isLeaseValid()) {
+            console.warn('[UGCTranslate] Lease lost before queue trim; aborting pass');
+            break;
+          }
+          await redis.lTrim(TRANSLATION_JOB_LIST_KEY, takeCount, -1);
+          await recordUgcThroughput('translation', takeCount);
+          processed += takeCount;
+          inspected += takeCount;
+        } catch (batchErr) {
+          if (!isLeaseValid()) {
+            console.warn('[UGCTranslate] Lease lost during batch error recovery; aborting pass');
+            break;
+          }
+          if (takeCount === 1) {
+            await failHeadTranslationJob(batch[0].job, batchErr);
+            hadFailure = true;
+            inspected += 1;
             continue;
           }
-          try {
-            await runUgcTranslationBatch([entry]);
-            await redis.lPop(TRANSLATION_JOB_LIST_KEY);
-            await recordUgcThroughput('translation', 1);
-            processed++;
-          } catch (itemErr) {
-            await failHeadTranslationJob(entry.job, itemErr);
-            hadFailure = true;
+
+          // Isolate the failing item(s) within a multi-job batch so healthy
+          // siblings still land without bumping their retry counters.
+          console.warn(
+            `[UGCTranslate] Batch of ${takeCount} failed; falling back to per-job execution:`,
+            batchErr
+          );
+          for (const entry of batch) {
+            if (!isLeaseValid()) break;
+            if (entry.missingTargets.length === 0) {
+              await redis.lPop(TRANSLATION_JOB_LIST_KEY);
+              inspected++;
+              continue;
+            }
+            try {
+              await runUgcTranslationBatch([entry]);
+              if (!isLeaseValid()) break;
+              await redis.lPop(TRANSLATION_JOB_LIST_KEY);
+              await recordUgcThroughput('translation', 1);
+              processed++;
+            } catch (itemErr) {
+              if (!isLeaseValid()) break;
+              await failHeadTranslationJob(entry.job, itemErr);
+              hadFailure = true;
+            }
+            inspected++;
           }
-          inspected++;
         }
       }
-    }
+      return processed;
+    });
+    return result ?? 0;
   } catch (err) {
     console.error('[UGCTranslate] Failed to drain jobs:', err);
   }
@@ -767,48 +855,50 @@ export const processUgcAuditJobs = async (limit = AUDIT_JOB_BATCH): Promise<numb
 
   let processed = 0;
   try {
-    await ensureConnected();
+    const result = await withUgcQueueLock('audit', async (isLeaseValid) => {
+      // Coalesce: a single trailing job waits briefly so a burst of submits
+      // lands in one request instead of N size-1 calls.
+      const firstPull = await pullAuditJobs(limit);
+      let jobs = firstPull.jobs;
+      const raws = firstPull.raws;
+      if (jobs.length > 0 && jobs.length < limit && isLeaseValid()) {
+        await sleep(AUDIT_COALESCE_MS);
+        const more = await pullAuditJobs(limit - jobs.length);
+        jobs = jobs.concat(more.jobs);
+        for (const [hash, raw] of more.raws) raws.set(hash, raw);
+      }
+      if (jobs.length === 0) return 0;
 
-    // Coalesce: a single trailing job waits briefly so a burst of submits
-    // lands in one request instead of N size-1 calls.
-    const firstPull = await pullAuditJobs(limit);
-    let jobs = firstPull.jobs;
-    const raws = firstPull.raws;
-    if (jobs.length > 0 && jobs.length < limit) {
-      await sleep(AUDIT_COALESCE_MS);
-      const more = await pullAuditJobs(limit - jobs.length);
-      jobs = jobs.concat(more.jobs);
-      for (const [hash, raw] of more.raws) raws.set(hash, raw);
-    }
-    if (jobs.length === 0) return 0;
+      // Group by precise content type (fallback kind) — one model call per group.
+      const groups = new Map<string, UgcAuditJob[]>();
+      for (const job of jobs) {
+        const key = job.type ?? job.kind ?? '';
+        const list = groups.get(key);
+        if (list) list.push(job);
+        else groups.set(key, [job]);
+      }
 
-    // Group by precise content type (fallback kind) — one model call per group.
-    const groups = new Map<string, UgcAuditJob[]>();
-    for (const job of jobs) {
-      const key = job.type ?? job.kind ?? '';
-      const list = groups.get(key);
-      if (list) list.push(job);
-      else groups.set(key, [job]);
-    }
-
-    for (const [typeKey, group] of groups) {
-      // Cap each request at the Worker's batch limit; leftovers go again.
-      for (let offset = 0; offset < group.length; offset += AUDIT_JOB_BATCH) {
-        const chunk = group.slice(offset, offset + AUDIT_JOB_BATCH);
-        try {
-          console.log(`[UGCAudit] batch type=${typeKey || '-'} n=${chunk.length}`);
-          await runUgcAuditJobs(chunk);
-          await recordUgcThroughput('audit', chunk.length);
-          processed += chunk.length;
-        } catch (err) {
-          console.error(`[UGCAudit] Batch failed (type=${typeKey}); returning to tail:`, err);
-          const rawsBack = chunk.map((job) => raws.get(job.hash)).filter((r): r is string => !!r);
-          if (rawsBack.length > 0) await redis.rPush(AUDIT_JOB_LIST_KEY, rawsBack);
-          // Skip remaining chunks of this group; try other types next tick.
-          break;
+      for (const [typeKey, group] of groups) {
+        // Cap each request at the Worker's batch limit; leftovers go again.
+        for (let offset = 0; offset < group.length; offset += AUDIT_JOB_BATCH) {
+          const chunk = group.slice(offset, offset + AUDIT_JOB_BATCH);
+          try {
+            console.log(`[UGCAudit] batch type=${typeKey || '-'} n=${chunk.length}`);
+            await runUgcAuditJobs(chunk);
+            await recordUgcThroughput('audit', chunk.length);
+            processed += chunk.length;
+          } catch (err) {
+            console.error(`[UGCAudit] Batch failed (type=${typeKey}); returning to tail:`, err);
+            const rawsBack = chunk.map((job) => raws.get(job.hash)).filter((r): r is string => !!r);
+            if (rawsBack.length > 0) await redis.rPush(AUDIT_JOB_LIST_KEY, rawsBack);
+            // Skip remaining chunks of this group; try other types next tick.
+            break;
+          }
         }
       }
-    }
+      return processed;
+    });
+    return result ?? 0;
   } catch (err: unknown) {
     console.error('[UGCAudit] Failed to drain audit jobs:', err);
   }
