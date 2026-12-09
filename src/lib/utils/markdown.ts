@@ -73,11 +73,13 @@ const lineFence = (line: string): { marker: '`' | '~'; size: number } | undefine
 };
 
 /**
- * 转义与数字直接相邻的单个 $ 号（货币场景），保留真实的行内公式。
+ * Escapes a single `$` immediately adjacent to a digit (currency context)
+ * while preserving real inline math.
  *
- * 规则：单个 `$` 前后紧邻数字（如 `$5`、`50$`、`$5.99`）才转义为 `\$`；
- * 其余单个 `$`（如 `$v = at$`、`$t$`）原样保留，交给 remark-math 按行内公式
- * 渲染。`$$` 块级公式与代码块内的 `$` 不受影响。
+ * A single `$` directly before or after a digit (e.g. `$5`, `50$`, `$5.99`)
+ * becomes `\$`. Any other single `$` (e.g. `$v = at$`, `$t$`) is passed to
+ * remark-math for inline rendering. `$$` block math and `$` inside code
+ * blocks are unaffected.
  */
 const escapeCurrencyDollarDelimiters = (input: string): string => {
   let output = '';
@@ -160,8 +162,8 @@ const escapeCurrencyDollarDelimiters = (input: string): string => {
 };
 
 /**
- * 将文本中的卡片标签（如 [aic]、[eamu]、[aime]）替换为官方 logo 图标。
- * 替换在 sanitize 之后进行，注入的均为固定可信 HTML。
+ * Replaces card tags in text (e.g. [aic], [eamu], [aime]) with the official logo icons.
+ * Runs after sanitization; the injected HTML is fixed and trusted.
  */
 const cardTagPattern = /\[(aic|eamu|aime)\]/gi;
 
