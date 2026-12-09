@@ -1299,26 +1299,30 @@
                         use:adaptiveIcon
                       >
                         <i class="fa-solid fa-coins"></i>
-                        <T
-                          text={game.cost}
-                          field="game_cost"
-                          markdown
-                          translation={game._t?.game_cost?.[pageLocale] ?? null}
-                        />
+                        <div class="min-w-0">
+                          <T
+                            text={game.cost}
+                            field="game_cost"
+                            markdown
+                            translation={game._t?.game_cost?.[pageLocale] ?? null}
+                          />
+                        </div>
                       </div>
                     {/if}
                     {#if game.comment}
                       <div
-                        class="prose prose-sm flex max-w-none items-center gap-2 whitespace-pre-line [&_p]:my-0"
+                        class="prose prose-sm flex max-w-none items-center gap-2 [&_p]:my-0"
                         use:adaptiveIcon
                       >
                         <i class="fa-solid fa-circle-info"></i>
-                        <T
-                          text={game.comment}
-                          field="game_description"
-                          markdown
-                          translation={game._t?.game_description?.[pageLocale] ?? null}
-                        />
+                        <div class="min-w-0">
+                          <T
+                            text={game.comment}
+                            field="game_description"
+                            markdown
+                            translation={game._t?.game_description?.[pageLocale] ?? null}
+                          />
+                        </div>
                       </div>
                     {/if}
                   </div>
