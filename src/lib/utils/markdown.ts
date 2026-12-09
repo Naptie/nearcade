@@ -180,7 +180,7 @@ const replaceCardTags = (html: string): string =>
 export const render = async (input: string): Promise<string> => {
   if (!input) return '';
   const html = String(await processor.process(escapeCurrencyDollarDelimiters(input)));
-  return replaceCardTags(html);
+  return replaceCardTags(html).trim();
 };
 
 /**

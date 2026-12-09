@@ -32,6 +32,17 @@ code,
   --border: 0;
 }
 
+/* <T markdown> wraps rendered blocks in `display: contents` spans, so Tailwind
+   Typography's `.prose > :first-child` / `:last-child` margin resets never match.
+   Re-apply them to the blocks inside those wrappers. */
+.prose .contents > :first-child {
+  margin-top: 0;
+}
+
+.prose .contents > :last-child {
+  margin-bottom: 0;
+}
+
 .prose pre {
   @apply bg-base-200/50 rounded-xl;
 }
