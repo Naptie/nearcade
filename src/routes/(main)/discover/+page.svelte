@@ -1036,7 +1036,7 @@
 
     const wrapper = popup.getElement();
     if (wrapper) {
-      wrapper.style.zIndex = '1200';
+      wrapper.style.zIndex = '900';
       forwardWheelToMap(wrapper, instance.getCanvasContainer());
     }
 
@@ -1174,7 +1174,7 @@
     element.dataset.state = selected === id ? 'selected' : hovered === id ? 'hovered' : 'idle';
     element.dataset.route = routeActive === id ? 'on' : '';
     element.style.zIndex =
-      selected === id ? '650' : routeActive === id ? '600' : hovered === id ? '550' : '400';
+      selected === id ? '250' : routeActive === id ? '200' : hovered === id ? '150' : '100';
   };
 
   /**
@@ -1629,7 +1629,7 @@
           .setLngLat([data.location.longitude, data.location.latitude])
           .addTo(instance);
         originMarkerElement = originMarker.getElement();
-        originMarkerElement.style.zIndex = '700';
+        originMarkerElement.style.zIndex = '300';
 
         // Shop markers with metro line chips and names.
         for (const shop of data.shops) {
@@ -1640,7 +1640,7 @@
             .addTo(instance);
           const element = marker.getElement();
           const id = `${shop.id}`;
-          element.style.zIndex = '400';
+          element.style.zIndex = '100';
           element.addEventListener('mouseenter', () => {
             hoveredShopId = id;
             repaintMarker(element, id);
@@ -2455,7 +2455,7 @@
 
        `isolate` is the load-bearing one. It makes this box its own stacking
        context, so everything MapLibre puts inside it — the markers (z-index
-       up to 650), the popup card (1200), the nav controls — is painted
+       up to 300), the popup card (900), the nav controls (1000) — is painted
        *inside* the map and can never spill out over the page's own overlays.
        Without it those z-index values compete in the root stacking context,
        and the map's chips float on top of the settings dropdown (z-50) and
@@ -3278,8 +3278,8 @@
      user-agent sans (looks nothing like the rest of the app, which uses
      Sora / Noto Sans SC from `app.css`).
 
-     `z-index: 1200` puts the popup above the `.discover-marker` layer (which
-     maxes out at 650), so the card never sits under a sibling shop chip.
+     `z-index: 900` puts the popup above the `.discover-marker` layer (which
+     maxes out at 300), so the card never sits under a sibling shop chip.
      These values are scoped to the map: the map container is an isolated
      stacking context (`isolate`), so they order the map's own layers and
      never lift the card over the page's overlays.
@@ -3303,8 +3303,16 @@
      The entrance therefore animates `opacity` + `translateY` only (no
      `scale`), and never leaves a transform behind. */
 
+  /* Map-internal stacking, capped at 1000: markers 100-300, popup 900, controls 1000. */
+  :global(#map-container .maplibregl-ctrl-top-left),
+  :global(#map-container .maplibregl-ctrl-top-right),
+  :global(#map-container .maplibregl-ctrl-bottom-left),
+  :global(#map-container .maplibregl-ctrl-bottom-right) {
+    z-index: 1000;
+  }
+
   :global(.maplibregl-popup) {
-    z-index: 1200;
+    z-index: 900;
   }
 
   /* MapLibre promotes markers and popups to their own compositor layers
