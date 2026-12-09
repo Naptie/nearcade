@@ -1,6 +1,6 @@
 <script lang="ts">
   import { m } from '$lib/paraglide/messages';
-  import T from '$lib/ugc/components/T.svelte';
+  import ClampedT from '$lib/ugc/components/ClampedT.svelte';
   import {
     aggregateGames,
     formatHourLiteral,
@@ -88,16 +88,14 @@
 
 {#snippet cardContent()}
   <!-- Shop Header -->
-  <div class="mb-2 flex flex-col">
-    {#if interactive}
-      <span class="truncate text-lg font-semibold" title={shop.name}>
-        <T text={shop.name} field="shop_name" />
-      </span>
-    {:else}
-      <h3 class="truncate text-lg font-semibold" title={shop.name}>
-        <T text={shop.name} field="shop_name" />
-      </h3>
-    {/if}
+  <div class="mb-1.5 flex flex-col">
+    <ClampedT
+      tag={interactive ? 'span' : 'h3'}
+      class="mb-0.5 text-lg leading-5 font-semibold"
+      title={shop.name}
+      text={shop.name}
+      field="shop_name"
+    />
 
     {#if openingHours}
       <div class="text-base-content/80 flex items-center gap-2 text-sm">

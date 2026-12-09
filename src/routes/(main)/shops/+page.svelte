@@ -21,7 +21,7 @@
   import type { Shop, ShopApiAddress, AttendanceUser } from '$lib/types';
   import AttendanceReportBlame from '$lib/components/AttendanceReportBlame.svelte';
   import ShopFilterPanel from '$lib/components/ShopFilterPanel.svelte';
-  import T from '$lib/ugc/components/T.svelte';
+  import ClampedT from '$lib/ugc/components/ClampedT.svelte';
   import {
     emptyShopFilterState,
     SHOP_SORT_OPTIONS,
@@ -664,21 +664,22 @@
     ></div>
     <div class="card-body p-5">
       <!-- Shop Header -->
-      <div class="mb-2 flex flex-col">
+      <div class="mb-1.5 flex flex-col space-y-0.5">
         <div class="flex items-center justify-between gap-2">
           <div class="min-w-0 flex-1">
             {#if shop.nameHl}
-              <h3 class="truncate text-lg font-semibold" title={shop.name}>
+              <h3 class="line-clamp-2 text-lg font-semibold" title={shop.name}>
                 {@html shop.nameHl}
               </h3>
             {:else}
-              <h3 class="truncate text-lg font-semibold" title={shop.name}>
-                <T
-                  text={shop.name}
-                  field="shop_name"
-                  translation={shop._t?.shop_name?.[pageLocale]}
-                />
-              </h3>
+              <ClampedT
+                tag="h3"
+                class="text-lg leading-5 font-semibold"
+                title={shop.name}
+                text={shop.name}
+                field="shop_name"
+                translation={shop._t?.shop_name?.[pageLocale]}
+              />
             {/if}
           </div>
         </div>
