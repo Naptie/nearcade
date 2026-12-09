@@ -24,7 +24,13 @@ catalogs:
 patchedDependencies:
   '@inlang/paraglide-js@2.19.0': patches/@inlang__paraglide-js@2.19.0.patch
   better-auth@1.6.23: patches/better-auth@1.6.23.patch
-updateConfig:
-  ignoreDependencies:
+permissions:
+  dotenv:
+    skills: [dotenv]
+skills:
+  dirs:
+    - .agents/skills
+update:
+  ignoreDeps:
     - firebase
     - '@inlang/paraglide-js'
