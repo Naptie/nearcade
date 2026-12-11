@@ -7,7 +7,8 @@
   import {
     formatPasskeyError,
     isPasskeyCancelledError,
-    isWebAuthnSupported
+    isWebAuthnSupported,
+    signalUnknownPasskeyCredential
   } from '$lib/auth/passkey';
   import { m } from '$lib/paraglide/messages';
   import { formatDate, getProviders, getUserTypeLabel, pageTitle } from '$lib/utils';
@@ -129,6 +130,7 @@
     if (!passkeyToDelete || deletingPasskeyId) return;
 
     const targetId = passkeyToDelete.id;
+    const targetCredentialId = passkeyToDelete.credentialID;
     deletingPasskeyId = targetId;
     try {
       const result = await authClient.passkey.deletePasskey({ id: targetId });
@@ -137,6 +139,7 @@
       }
 
       passkeyToDelete = null;
+      void signalUnknownPasskeyCredential(page.data.passkeyRpId, targetCredentialId);
       toast(m.passkey_deleted(), { type: 'success' });
       await invalidateAll();
     } catch (error) {
@@ -761,7 +764,13 @@
         class:btn-disabled={isDeletingAccount}
         onclick={() => {
           isDeletingAccount = true;
-          authClient.deleteUser().then(() => {
+          const credentialIds = (data.passkeys ?? []).map((passkey) => passkey.credentialID);
+          authClient.deleteUser().then(async () => {
+            await Promise.allSettled(
+              credentialIds.map((credentialId) =>
+                signalUnknownPasskeyCredential(page.data.passkeyRpId, credentialId)
+              )
+            );
             isDeletingAccount = false;
             authClient.signOut().then(() => {
               location.href = resolve('/');

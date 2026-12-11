@@ -1,5 +1,6 @@
 import type { LayoutServerLoad } from './$types';
 import mongo from '$lib/db/index.server';
+import { getPasskeyConfig } from '$lib/auth/passkey.server';
 import {
   countPendingJoinRequests,
   countUnreadNotifications
@@ -20,6 +21,7 @@ export const load: LayoutServerLoad = async (event) => {
 
   return {
     session: event.locals.session,
+    passkeyRpId: getPasskeyConfig().rpID ?? null,
     navigationCounts: {
       unreadAnnouncements,
       unreadNotifications,

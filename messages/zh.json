@@ -1377,6 +1377,7 @@
   "passkey_empty": "尚未绑定任何通行密钥",
   "passkey_name_placeholder": "通行密钥名称（可选）",
   "passkey_name_required": "请输入通行密钥名称",
+  "passkey_not_found_error": "该通行密钥已失效或已从账户移除，请改用其他方式登录，并在设备或密码管理器中清理旧记录。",
   "passkey_rename_failed": "重命名通行密钥失败",
   "passkey_renamed": "通行密钥已重命名",
   "passkey_sign_in_failed": "通行密钥登录失败",

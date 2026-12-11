@@ -6,11 +6,13 @@
   import {
     formatPasskeyError,
     isPasskeyCancelledError,
-    isWebAuthnSupported
+    isPasskeyNotFoundError,
+    isWebAuthnSupported,
+    signalUnknownPasskeyCredential
   } from '$lib/auth/passkey';
   import { base, resolve } from '$app/paths';
   import { getProviders, pageTitle } from '$lib/utils';
-  import { toastErrorWithCopy } from '$lib/notifications/toast.svelte';
+  import { toast, toastErrorWithCopy } from '$lib/notifications/toast.svelte';
   import { onMount } from 'svelte';
 
   // Preserve the OAuth query string so that after sign-in the plugin
@@ -33,9 +35,15 @@
 
     isSigningInPasskey = true;
     try {
-      const result = await authClient.signIn.passkey();
+      const result = await authClient.signIn.passkey({ returnWebAuthnResponse: true });
       if (result.error) {
         if (isPasskeyCancelledError(result.error)) {
+          return;
+        }
+        if (isPasskeyNotFoundError(result.error)) {
+          const credentialId = 'webauthn' in result ? result.webauthn?.response?.id : undefined;
+          void signalUnknownPasskeyCredential(page.data.passkeyRpId, credentialId);
+          toast(m.passkey_not_found_error(), { type: 'error' });
           return;
         }
         throw result.error;

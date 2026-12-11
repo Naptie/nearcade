@@ -1413,6 +1413,7 @@
   "passkey_empty": "No passkeys registered yet",
   "passkey_name_placeholder": "Passkey name (optional)",
   "passkey_name_required": "Please enter a passkey name",
+  "passkey_not_found_error": "This passkey is no longer recognized or has been removed from your account. Please sign in another way and remove the old passkey from your device or password manager.",
   "passkey_rename_failed": "Failed to rename passkey",
   "passkey_renamed": "Passkey renamed",
   "passkey_sign_in_failed": "Failed to sign in with passkey",

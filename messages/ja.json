@@ -1377,6 +1377,7 @@
   "passkey_empty": "登録されているパスキーはありません",
   "passkey_name_placeholder": "パスキー名（任意）",
   "passkey_name_required": "パスキー名を入力してください",
+  "passkey_not_found_error": "このパスキーは無効になっているかアカウントから削除されています。別の方法でログインし、端末やパスワードマネージャーの古い記録を削除してください。",
   "passkey_rename_failed": "パスキーの名前変更に失敗しました",
   "passkey_renamed": "パスキーの名前を変更しました",
   "passkey_sign_in_failed": "パスキーでのサインインに失敗しました",

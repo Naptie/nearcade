@@ -7,11 +7,13 @@
   import {
     formatPasskeyError,
     isPasskeyCancelledError,
-    isWebAuthnSupported
+    isPasskeyNotFoundError,
+    isWebAuthnSupported,
+    signalUnknownPasskeyCredential
   } from '$lib/auth/passkey';
   import { resolve, base } from '$app/paths';
   import { getDisplayName, isAdminOrModerator, getProviders, userRouteId } from '$lib/utils';
-  import { toastErrorWithCopy } from '$lib/notifications/toast.svelte';
+  import { toast, toastErrorWithCopy } from '$lib/notifications/toast.svelte';
   import { onMount } from 'svelte';
   import type { AuthSession } from '$lib/auth/types';
 
@@ -112,9 +114,15 @@
 
     isSigningInPasskey = true;
     try {
-      const result = await authClient.signIn.passkey();
+      const result = await authClient.signIn.passkey({ returnWebAuthnResponse: true });
       if (result.error) {
         if (isPasskeyCancelledError(result.error)) {
+          return;
+        }
+        if (isPasskeyNotFoundError(result.error)) {
+          const credentialId = 'webauthn' in result ? result.webauthn?.response?.id : undefined;
+          void signalUnknownPasskeyCredential(page.data.passkeyRpId, credentialId);
+          toast(m.passkey_not_found_error(), { type: 'error' });
           return;
         }
         throw result.error;
