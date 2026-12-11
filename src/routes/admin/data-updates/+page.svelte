@@ -81,6 +81,12 @@
       description: m.admin_data_update_openmetro_sync_description(),
       icon: 'fa-train-subway',
       summaryKeys: ['unchanged', 'networkCount', 'stationCount', 'assignedCount']
+    },
+    fido_mds_sync: {
+      title: m.admin_data_update_fido_mds_sync(),
+      description: m.admin_data_update_fido_mds_sync_description(),
+      icon: 'fa-key',
+      summaryKeys: ['unchanged', 'serial', 'entryCount']
     }
   };
 
@@ -99,7 +105,9 @@
     networkCount: m.admin_data_update_summary_network_count(),
     stationCount: m.admin_data_update_summary_station_count(),
     assignedCount: m.admin_data_update_summary_assigned_count(),
-    unchanged: m.admin_data_update_summary_unchanged()
+    unchanged: m.admin_data_update_summary_unchanged(),
+    serial: m.admin_data_update_summary_serial(),
+    entryCount: m.admin_data_update_summary_entry_count()
   };
 
   let tasks = $state<Task[]>([]);

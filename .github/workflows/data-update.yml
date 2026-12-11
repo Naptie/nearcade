@@ -82,3 +82,12 @@ jobs:
             -H "Content-Type: application/json" \
             -H "Authorization: Bearer ${SSC_SECRET}" \
             -d '{"task":"meilisearch"}'
+
+      - name: FIDO MDS
+        env:
+          SSC_SECRET: ${{ secrets.SSC_SECRET }}
+        run: |
+          curl -fsS -X POST "${SITE_URL}/api/admin/data-updates" \
+            -H "Content-Type: application/json" \
+            -H "Authorization: Bearer ${SSC_SECRET}" \
+            -d '{"task":"fido_mds_sync"}'

@@ -555,7 +555,26 @@
                 </form>
               {:else}
                 <div class="flex flex-wrap items-center gap-2">
-                  <i class="fa-solid fa-key text-primary"></i>
+                  {#if passkey.iconLight && passkey.iconDark && passkey.iconLight !== passkey.iconDark}
+                    <img
+                      src={passkey.iconLight}
+                      alt=""
+                      class="h-5 w-5 shrink-0 object-contain dark:hidden"
+                    />
+                    <img
+                      src={passkey.iconDark}
+                      alt=""
+                      class="hidden h-5 w-5 shrink-0 object-contain dark:inline-block"
+                    />
+                  {:else if passkey.iconLight ?? passkey.iconDark}
+                    <img
+                      src={passkey.iconLight ?? passkey.iconDark}
+                      alt=""
+                      class="h-5 w-5 shrink-0 object-contain"
+                    />
+                  {:else}
+                    <i class="fa-solid fa-key text-primary"></i>
+                  {/if}
                   <span class="font-medium break-all">
                     {passkey.name || m.passkey_unnamed()}
                   </span>

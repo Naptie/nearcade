@@ -20,6 +20,7 @@ import { getOrigin } from '$lib/utils/index.server';
 import { competitionRanks } from '$lib/utils/rankings';
 import { getOpenMetroApiBase } from '$lib/openmetro/client.server';
 import { runOpenMetroSync } from '$lib/openmetro/sync.server';
+import { runFidoMdsSync } from '$lib/fido-mds/sync.server';
 import {
   clearHomeStatsCache,
   computeHomeStats,
@@ -184,7 +185,8 @@ const TASK_TIMEOUT_MS: Record<DataUpdateTaskId, number> = {
   home_stats: 15 * 60 * 1000,
   admin_stats_snapshot: 15 * 60 * 1000,
   meilisearch: 30 * 60 * 1000,
-  openmetro_sync: 30 * 60 * 1000
+  openmetro_sync: 30 * 60 * 1000,
+  fido_mds_sync: 10 * 60 * 1000
 };
 
 /**
@@ -200,7 +202,8 @@ export const DATA_UPDATE_INTERVALS: Record<DataUpdateTaskId, number> = {
   home_stats: 15 * 60 * 1000,
   admin_stats_snapshot: 15 * 60 * 1000,
   meilisearch: 30 * 60 * 1000,
-  openmetro_sync: 30 * 60 * 1000
+  openmetro_sync: 30 * 60 * 1000,
+  fido_mds_sync: 24 * 60 * 60 * 1000
 };
 
 const getTaskCollection = (client: MongoClient) =>
@@ -347,6 +350,7 @@ const getDerivedTaskRecord = async (
         ? await getDerivedRegionRankingsTaskRecord(client)
         : taskId === 'meilisearch' ||
             taskId === 'openmetro_sync' ||
+            taskId === 'fido_mds_sync' ||
             taskId === 'home_stats' ||
             taskId === 'admin_stats_snapshot' ||
             taskId === 'metro_rankings'
@@ -1304,6 +1308,20 @@ const runOpenMetroSyncTask = async (
   return { progress: result.progress, summary: result.summary };
 };
 
+const runFidoMdsSyncTask = async (
+  client: MongoClient,
+  reportProgress: ProgressReporter
+): Promise<{
+  progress: DataUpdateTaskProgress;
+  summary: DataUpdateTaskSummary;
+}> => {
+  const result = await runFidoMdsSync({
+    client,
+    reportProgress
+  });
+  return { progress: result.progress, summary: result.summary };
+};
+
 const runHomeStatsTask = async (
   client: MongoClient,
   reportProgress: ProgressReporter
@@ -1451,9 +1469,13 @@ const runTaskInBackground = (
                         ? await runOpenMetroSyncTask(client, (progress, summary) =>
                             updateTaskProgress(taskId, progress, summary, client)
                           )
-                        : await runUniversityStatsTask(client, (progress, summary) =>
-                            updateTaskProgress(taskId, progress, summary, client)
-                          );
+                        : taskId === 'fido_mds_sync'
+                          ? await runFidoMdsSyncTask(client, (progress, summary) =>
+                              updateTaskProgress(taskId, progress, summary, client)
+                            )
+                          : await runUniversityStatsTask(client, (progress, summary) =>
+                              updateTaskProgress(taskId, progress, summary, client)
+                            );
 
         await finishTaskRun(
           taskId,
@@ -1502,7 +1524,7 @@ export const triggerDueDataUpdatesOnBoot = async (
   const due: DataUpdateTaskId[] = [];
   const now = Date.now();
   for (const [taskId, intervalMs] of Object.entries(DATA_UPDATE_INTERVALS)) {
-    if (taskId !== 'openmetro_sync') continue;
+    if (taskId !== 'openmetro_sync' && taskId !== 'fido_mds_sync') continue;
     const record = normalizeTaskRecord(
       taskId,
       (await getTaskCollection(client).findOne({

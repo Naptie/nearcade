@@ -5,8 +5,14 @@ import mongo from '$lib/db/index.server';
 import redis, { ensureConnected } from '$lib/db/redis.server';
 import { hasBoundEmail } from '$lib/auth/email';
 import { auth } from '$lib/auth/index.server';
+import { lookupFidoMdsEntry } from '$lib/fido-mds/snapshot.server';
 import { m } from '$lib/paraglide/messages';
 import type { Passkey } from '@better-auth/passkey';
+
+type PasskeyWithIcons = Passkey & {
+  iconLight: string | null;
+  iconDark: string | null;
+};
 import { ObjectId } from 'mongodb';
 import { getOrigin, sendWeChatTemplateMessage } from '$lib/utils/index.server';
 import { WECHAT_TEMPLATE_BIND_RESULT } from '$env/static/private';
@@ -152,9 +158,19 @@ export const load: PageServerLoad = async ({ parent, url, request }) => {
       .find({ id: { $in: clubIds } }, { projection: { _id: 0 } })
       .toArray();
 
-    let passkeys: Passkey[] = [];
+    let passkeys: PasskeyWithIcons[] = [];
     try {
-      passkeys = await auth.api.listPasskeys({ headers: request.headers });
+      const rawPasskeys = await auth.api.listPasskeys({ headers: request.headers });
+      passkeys = await Promise.all(
+        rawPasskeys.map(async (entry) => {
+          const mdsEntry = await lookupFidoMdsEntry(mongo, entry.aaguid);
+          return {
+            ...entry,
+            iconLight: mdsEntry?.iconLight ?? null,
+            iconDark: mdsEntry?.iconDark ?? null
+          };
+        })
+      );
     } catch (err) {
       console.error('Error loading user passkeys:', err);
     }
@@ -191,7 +207,7 @@ export const load: PageServerLoad = async ({ parent, url, request }) => {
       availableProviders: SUPPORTED_PROVIDERS,
       canBindWechat: true,
       wechatBindResult,
-      passkeys: [] as Passkey[],
+      passkeys: [] as PasskeyWithIcons[],
       university: null,
       clubs: []
     };

@@ -266,7 +266,8 @@ export const DATA_UPDATE_TASK_IDS = [
   'home_stats',
   'admin_stats_snapshot',
   'meilisearch',
-  'openmetro_sync'
+  'openmetro_sync',
+  'fido_mds_sync'
 ] as const;
 
 export type DataUpdateTaskId = (typeof DATA_UPDATE_TASK_IDS)[number];

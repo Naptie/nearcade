@@ -425,6 +425,22 @@ const metroNetworkDocMirror = z.object({
   lastSyncedAt: z.iso.datetime()
 });
 
+const fidoMdsMetadataMirror = z.object({
+  _id: z.literal('metadata'),
+  schemaVersion: z.number().int(),
+  serial: z.number().int().nonnegative(),
+  entryCount: z.number().int().nonnegative(),
+  lastSyncedAt: z.iso.datetime()
+});
+
+const fidoMdsEntryMirror = z.object({
+  _id: z.string(),
+  name: z.string(),
+  iconLight: z.string().nullable(),
+  iconDark: z.string().nullable(),
+  updatedAt: z.iso.datetime()
+});
+
 /**
  * Shared bookkeeping doc of the ranking caches. The writers replace the
  * explicit `calculationStarted: undefined` with null (driver default
@@ -509,7 +525,8 @@ const ADMIN_DATA_UPDATE_TASK_IDS = [
   'home_stats',
   'admin_stats_snapshot',
   'meilisearch',
-  'openmetro_sync'
+  'openmetro_sync',
+  'fido_mds_sync'
 ] as const;
 
 /** Mirror of `DataUpdateTaskRecord` (src/lib/admin/data-updates.server.ts). */
@@ -777,6 +794,11 @@ const SCHEMA_BACKED: RegistryEntry[] = [
     source: 'mirror of MetroNetworkDoc (src/lib/openmetro/schemas.ts)'
   },
   {
+    collection: 'fido_mds',
+    source: 'mirror of FidoMdsMetadataDoc + FidoMdsEntryDoc (src/lib/fido-mds/schemas.ts)',
+    pickSchema: (doc) => (doc._id === 'metadata' ? fidoMdsMetadataMirror : fidoMdsEntryMirror)
+  },
+  {
     collection: 'metro_station_rankings',
     source:
       'metroStationRankingSchema (src/lib/schemas/metro.ts) + rebuild metadata (src/lib/openmetro/rankings.server.ts)',
@@ -816,6 +838,7 @@ const SCHEMA_BACKED: RegistryEntry[] = [
 // of them. Extend this list if a collection gains an app-level schema.
 const SKIPPED: Array<{ collection: string; reason: string }> = [
   { collection: 'accounts', reason: 'managed by better-auth (core account/session/user models)' },
+  { collection: 'passkeys', reason: 'managed by better-auth (passkey plugin)' },
   { collection: 'sessions', reason: 'managed by better-auth (core account/session/user models)' },
   {
     collection: 'verifications',

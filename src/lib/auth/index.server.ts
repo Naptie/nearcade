@@ -21,6 +21,8 @@ import { syncUserAvatarToOSSIfNeeded } from '$lib/images/avatar-sync.server';
 import { getCachedOAuthProfile } from './profile-cache';
 import { registerOAuthProviders, getTrustedOAuthProviders } from './providers';
 import { getPasskeyConfig } from './passkey.server';
+import { resolveDefaultPasskeyName } from './passkey-names.server';
+import { lookupFidoMdsEntry } from '$lib/fido-mds/snapshot.server';
 import { OAUTH_SCOPES } from './oauth/scopes';
 import { purgeUgcEntities } from '$lib/ugc/entries.server';
 import { API_TOKEN_PREFIX } from '$lib/api-tokens';
@@ -199,7 +201,41 @@ function createAuth() {
       passkey({
         rpID: passkeyConfig.rpID,
         rpName: passkeyConfig.rpName,
-        ...(passkeyConfig.origins.length > 0 ? { origin: passkeyConfig.origins } : {})
+        ...(passkeyConfig.origins.length > 0 ? { origin: passkeyConfig.origins } : {}),
+        registration: {
+          afterVerification: async ({ ctx, verification, user, clientData }) => {
+            const customName =
+              typeof (ctx.body as { name?: unknown } | undefined)?.name === 'string'
+                ? (ctx.body as { name: string }).name.trim()
+                : '';
+            if (customName) {
+              return;
+            }
+
+            const aaguid = verification.registrationInfo?.aaguid;
+            const [existing, mdsEntry] = await Promise.all([
+              ctx.context.adapter.findMany<{ name?: string | null }>({
+                model: 'passkey',
+                where: [{ field: 'userId', value: user.id }]
+              }),
+              lookupFidoMdsEntry(mongo, aaguid)
+            ]);
+
+            const name = resolveDefaultPasskeyName({
+              aaguid,
+              mdsName: mdsEntry?.name,
+              transports: clientData.response.transports,
+              userAgent: ctx.headers?.get('user-agent'),
+              existingNames: existing
+                .map((entry) => entry.name)
+                .filter(
+                  (value): value is string => typeof value === 'string' && value.trim().length > 0
+                )
+            });
+
+            return { name };
+          }
+        }
       }),
       oneTimeToken({
         expiresIn: 2,
