@@ -4,17 +4,11 @@
   import { page } from '$app/state';
   import { authClient } from '$lib/auth/client';
   import { withPostLoginMarker } from '$lib/auth/email';
-  import {
-    debugPasskey,
-    formatPasskeyError,
-    isPasskeyCancelledError,
-    isPasskeyNotFoundError,
-    isWebAuthnSupported,
-    signalUnknownPasskeyCredential
-  } from '$lib/auth/passkey';
+  import { handlePasskeySignInError, isWebAuthnSupported } from '$lib/auth/passkey';
+  import { portal } from '$lib/actions/portal';
   import { resolve, base } from '$app/paths';
   import { getDisplayName, isAdminOrModerator, getProviders, userRouteId } from '$lib/utils';
-  import { toast, toastErrorWithCopy } from '$lib/notifications/toast.svelte';
+  import { toastErrorWithCopy } from '$lib/notifications/toast.svelte';
   import { onMount } from 'svelte';
   import type { AuthSession } from '$lib/auth/types';
 
@@ -28,7 +22,7 @@
 
   let session = $derived(page.data.session as AuthSession | null);
   let open = $state(false);
-  let dialogElement: HTMLDialogElement | undefined = $state(undefined);
+  let isModalOpen = $state(false);
   let handoffCode = $state('');
   let redeemError = $state<string | null>(null);
   let isRedeemingCode = $state(false);
@@ -36,22 +30,12 @@
   let isSigningInPasskey = $state(false);
   let passkeySupported = $state(false);
 
-  // Close modal when clicking backdrop
-  const handleDialogClick = (event: MouseEvent) => {
-    if (event.target === dialogElement) {
-      dialogElement.close();
-    }
-  };
-
-  // Close modal on Escape key
-  const handleKeydown = (event: KeyboardEvent) => {
-    if (event.key === 'Escape') {
-      dialogElement?.close();
-    }
-  };
-
   const login = () => {
-    dialogElement?.showModal();
+    isModalOpen = true;
+  };
+
+  const closeModal = () => {
+    isModalOpen = false;
   };
 
   const handleProviderSignIn = async (providerId: string) => {
@@ -99,7 +83,7 @@
 
     try {
       await authClient.oneTimeToken.verify({ token });
-      dialogElement?.close();
+      closeModal();
       handoffCode = '';
       window.location.reload();
     } catch (err) {
@@ -114,58 +98,21 @@
     if (isSigningInPasskey || signingInProvider !== null) return;
 
     isSigningInPasskey = true;
-    debugPasskey('signIn:start', {
-      source: 'AuthModal',
-      origin: window.location.origin,
-      passkeyRpId: page.data.passkeyRpId ?? null
-    });
     try {
       const result = await authClient.signIn.passkey({ returnWebAuthnResponse: true });
-      const webauthnResponse = 'webauthn' in result ? result.webauthn?.response : undefined;
-      debugPasskey('signIn:result', {
-        source: 'AuthModal',
-        hasData: !!result.data,
-        error: result.error ?? null,
-        errorKeys: result.error ? Object.keys(result.error) : [],
-        hasWebauthn: 'webauthn' in result,
-        webauthnId: webauthnResponse?.id,
-        webauthnRawId: webauthnResponse?.rawId,
-        isCancelled: result.error ? isPasskeyCancelledError(result.error) : false,
-        isNotFound: result.error ? isPasskeyNotFoundError(result.error) : false
-      });
       if (result.error) {
-        if (isPasskeyCancelledError(result.error)) {
-          return;
-        }
-        if (isPasskeyNotFoundError(result.error)) {
-          const credentialId = webauthnResponse?.id;
-          await signalUnknownPasskeyCredential(page.data.passkeyRpId, credentialId);
-          toast(m.passkey_not_found_error(), { type: 'error' });
-          return;
-        }
-        throw result.error;
-      }
-
-      dialogElement?.close();
-      window.location.assign(withPostLoginMarker(page.url));
-    } catch (error) {
-      const errObj = error as { name?: unknown; code?: unknown; message?: unknown } | null;
-      debugPasskey('signIn:catch', {
-        source: 'AuthModal',
-        name: errObj?.name,
-        code: errObj?.code,
-        message: errObj?.message,
-        raw: String(error)
-      });
-      if (isPasskeyCancelledError(error)) {
+        const credentialId = 'webauthn' in result ? result.webauthn?.response?.id : undefined;
+        await handlePasskeySignInError(result.error, {
+          rpId: page.data.passkeyRpId,
+          credentialId
+        });
         return;
       }
-      console.error('Failed to sign in with passkey:', error);
-      toastErrorWithCopy(
-        m.passkey_sign_in_failed(),
-        formatPasskeyError(error),
-        'Failed to sign in with passkey.'
-      );
+
+      closeModal();
+      window.location.assign(withPostLoginMarker(page.url));
+    } catch (error) {
+      await handlePasskeySignInError(error, { rpId: page.data.passkeyRpId });
     } finally {
       isSigningInPasskey = false;
     }
@@ -187,36 +134,42 @@
   });
 </script>
 
+<svelte:window
+  onkeydown={(event) => {
+    if (isModalOpen && event.key === 'Escape') {
+      closeModal();
+    }
+  }}
+/>
+
 {#if !session || !session.user}
   <FancyButton
-    callback={() => {
-      dialogElement?.showModal();
-    }}
+    callback={login}
     class="fa-solid fa-user fa-{size} {klass}"
     {btnCls}
     text={m.sign_in()}
     stayExpandedOnWideScreens
   />
 
-  <dialog
-    bind:this={dialogElement}
-    class="modal"
-    onclick={handleDialogClick}
-    onkeydown={handleKeydown}
+  <div
+    use:portal
+    class="modal z-1100"
+    class:modal-open={isModalOpen}
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="auth-modal-title"
   >
     <div class="text-base-content modal-box relative max-h-[90vh] max-w-176">
       <button
         class="btn btn-sm btn-circle btn-ghost absolute top-2 right-2"
-        onclick={() => {
-          dialogElement?.close();
-        }}
+        onclick={closeModal}
         aria-label={m.close_modal()}
       >
         <i class="fa-solid fa-xmark fa-lg"></i>
       </button>
 
       <div class="text-center">
-        <h3 class="mb-4 text-lg font-bold">{m.sign_in()}</h3>
+        <h3 id="auth-modal-title" class="mb-4 text-lg font-bold">{m.sign_in()}</h3>
         <div class="ss:gap-4 ss:px-4 grid grid-cols-2 gap-2">
           {#if passkeySupported}
             <button
@@ -299,7 +252,10 @@
         </div>
       </div>
     </div>
-  </dialog>
+    <button type="button" class="modal-backdrop" onclick={closeModal}>
+      {m.close()}
+    </button>
+  </div>
 {:else}
   {@const navigationCounts = page.data.navigationCounts}
   {@const pendingJoinRequests = navigationCounts?.pendingJoinRequests ?? 0}

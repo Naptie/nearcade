@@ -12,17 +12,10 @@ const WELL_KNOWN_PREFIX = `${base}/.well-known/`;
 const handlers: Record<string, (request: Request) => Promise<Response>> = {
   'openid-configuration': oauthProviderOpenIdConfigMetadata(auth),
   'oauth-authorization-server': oauthProviderAuthServerMetadata(auth),
-  webauthn: async (request) => {
-    const { webauthnRelatedOrigins } = getPasskeyConfig();
-    console.info('[passkey-debug] well-known/webauthn', {
-      host: request.headers.get('host'),
-      origin: request.headers.get('origin'),
-      userAgent: request.headers.get('user-agent'),
-      origins: webauthnRelatedOrigins
-    });
-    return new Response(
+  webauthn: async () =>
+    new Response(
       JSON.stringify({
-        origins: webauthnRelatedOrigins
+        origins: getPasskeyConfig().webauthnRelatedOrigins
       }),
       {
         status: 200,
@@ -31,8 +24,7 @@ const handlers: Record<string, (request: Request) => Promise<Response>> = {
           'Cache-Control': 'public, max-age=3600'
         }
       }
-    );
-  }
+    )
 };
 
 export const handleWellKnown: Handle = async ({ event, resolve }) => {

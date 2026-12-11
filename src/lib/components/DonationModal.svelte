@@ -1,44 +1,28 @@
 <script lang="ts">
   import { m } from '$lib/paraglide/messages';
-  import { browser } from '$app/environment';
+  import { portal } from '$lib/actions/portal';
   import { base } from '$app/paths';
 
   let { isOpen, visitCount, onClose, onDismiss } = $props();
 
-  let dialogElement: HTMLDialogElement;
-
   const DISMISS_DURATION_DAYS = 30;
-
-  $effect(() => {
-    if (!browser || !dialogElement) return;
-
-    if (isOpen) {
-      dialogElement.showModal();
-    } else {
-      dialogElement.close();
-    }
-  });
-
-  // Close modal when clicking backdrop
-  const handleDialogClick = (event: MouseEvent) => {
-    if (event.target === dialogElement) {
-      onClose();
-    }
-  };
-
-  // Close modal on Escape key
-  const handleKeydown = (event: KeyboardEvent) => {
-    if (event.key === 'Escape') {
-      onClose();
-    }
-  };
 </script>
 
-<dialog
-  bind:this={dialogElement}
-  class="modal"
-  onclick={handleDialogClick}
-  onkeydown={handleKeydown}
+<svelte:window
+  onkeydown={(event) => {
+    if (isOpen && event.key === 'Escape') {
+      onClose();
+    }
+  }}
+/>
+
+<div
+  use:portal
+  class="modal z-1100"
+  class:modal-open={isOpen}
+  role="dialog"
+  aria-modal="true"
+  aria-labelledby="donation-modal-title"
 >
   <div class="modal-box relative max-h-[90vh] max-w-xl">
     <button
@@ -50,7 +34,7 @@
     </button>
 
     <div class="text-center">
-      <h3 class="mb-4 text-lg font-bold">{m.donate()}</h3>
+      <h3 id="donation-modal-title" class="mb-4 text-lg font-bold">{m.donate()}</h3>
 
       <p class="mb-6 text-sm opacity-75">
         {m.donate_description({ appName: m.app_name(), count: visitCount })}
@@ -71,4 +55,7 @@
       </div>
     </div>
   </div>
-</dialog>
+  <button type="button" class="modal-backdrop" onclick={onClose}>
+    {m.close()}
+  </button>
+</div>

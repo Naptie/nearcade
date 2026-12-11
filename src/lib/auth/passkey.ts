@@ -1,3 +1,6 @@
+import { m } from '$lib/paraglide/messages';
+import { toast, toastErrorWithCopy } from '$lib/notifications/toast.svelte';
+
 export function isWebAuthnSupported(): boolean {
   return (
     typeof window !== 'undefined' &&
@@ -7,109 +10,194 @@ export function isWebAuthnSupported(): boolean {
   );
 }
 
-export function debugPasskey(event: string, details: Record<string, unknown>): void {
-  if (typeof console === 'undefined') return;
-  console.info('[passkey-debug]', event, details);
-}
-
 const CANCELLED_ERROR_CODES = new Set([
   'AUTH_CANCELLED',
   'REGISTRATION_CANCELLED',
   'ERROR_CEREMONY_ABORTED'
 ]);
 
-export function isPasskeyCancelledError(error: unknown): boolean {
+const INVALID_DOMAIN_ERROR_CODES = new Set(['ERROR_INVALID_RP_ID', 'ERROR_INVALID_DOMAIN']);
+
+const UNSUPPORTED_AUTHENTICATOR_ERROR_CODES = new Set([
+  'ERROR_AUTHENTICATOR_MISSING_DISCOVERABLE_CREDENTIAL_SUPPORT',
+  'ERROR_AUTHENTICATOR_MISSING_USER_VERIFICATION_SUPPORT'
+]);
+
+function extractErrorInfo(error: unknown): { code?: string; name?: string; message?: string } {
   if (!error || typeof error !== 'object') {
-    return false;
+    return {};
   }
 
-  const candidate = error as { code?: unknown; name?: unknown; message?: unknown };
-  if (typeof candidate.code === 'string' && CANCELLED_ERROR_CODES.has(candidate.code)) {
-    return true;
-  }
-  if (candidate.name === 'AbortError' || candidate.name === 'NotAllowedError') {
-    return true;
-  }
+  const candidate = error as {
+    code?: unknown;
+    name?: unknown;
+    message?: unknown;
+    body?: { code?: unknown; message?: unknown };
+  };
 
-  return false;
+  const code =
+    typeof candidate.code === 'string'
+      ? candidate.code
+      : typeof candidate.body?.code === 'string'
+        ? candidate.body.code
+        : undefined;
+
+  const message =
+    typeof candidate.message === 'string'
+      ? candidate.message
+      : typeof candidate.body?.message === 'string'
+        ? candidate.body.message
+        : undefined;
+
+  const name = typeof candidate.name === 'string' ? candidate.name : undefined;
+
+  return { code, name, message };
+}
+
+export function isPasskeyCancelledError(error: unknown): boolean {
+  const { code, name } = extractErrorInfo(error);
+  if (code && CANCELLED_ERROR_CODES.has(code)) {
+    return true;
+  }
+  return name === 'AbortError' || name === 'NotAllowedError';
 }
 
 export function isPasskeyNotFoundError(error: unknown): boolean {
-  if (!error || typeof error !== 'object') {
-    return false;
-  }
+  const { code, message } = extractErrorInfo(error);
+  return code === 'PASSKEY_NOT_FOUND' || message?.trim().toLowerCase() === 'passkey not found';
+}
 
-  return (error as { code?: unknown }).code === 'PASSKEY_NOT_FOUND';
+export function isPasskeyPreviouslyRegisteredError(error: unknown): boolean {
+  const { code, message } = extractErrorInfo(error);
+  return (
+    code === 'ERROR_AUTHENTICATOR_PREVIOUSLY_REGISTERED' ||
+    code === 'PREVIOUSLY_REGISTERED' ||
+    message?.trim().toLowerCase() === 'previously registered'
+  );
+}
+
+export function isPasskeyInvalidDomainError(error: unknown): boolean {
+  const { code } = extractErrorInfo(error);
+  return !!code && INVALID_DOMAIN_ERROR_CODES.has(code);
+}
+
+export function isPasskeyChallengeExpiredError(error: unknown): boolean {
+  const { code } = extractErrorInfo(error);
+  return code === 'CHALLENGE_NOT_FOUND';
+}
+
+export function isPasskeyUnsupportedAuthenticatorError(error: unknown): boolean {
+  const { code } = extractErrorInfo(error);
+  return !!code && UNSUPPORTED_AUTHENTICATOR_ERROR_CODES.has(code);
+}
+
+export function isPasskeyAuthFailedError(error: unknown): boolean {
+  const { code } = extractErrorInfo(error);
+  return code === 'AUTHENTICATION_FAILED';
 }
 
 type PublicKeyCredentialWithSignal = typeof PublicKeyCredential & {
   signalUnknownCredential?: (options: { rpId: string; credentialId: string }) => Promise<void>;
-  signalAllAcceptedCredentials?: unknown;
 };
 
 export async function signalUnknownPasskeyCredential(
   rpId: string | null | undefined,
   credentialId: string | null | undefined
 ): Promise<void> {
-  const credCtor =
-    typeof window !== 'undefined'
-      ? (window.PublicKeyCredential as PublicKeyCredentialWithSignal | undefined)
-      : undefined;
-
-  debugPasskey('signalUnknownCredential:start', {
-    origin: typeof window !== 'undefined' ? window.location.origin : undefined,
-    rpId: rpId ?? null,
-    credentialId: credentialId ?? null,
-    credentialIdLength: credentialId?.length ?? 0,
-    hasPublicKeyCredential:
-      typeof window !== 'undefined' && typeof window.PublicKeyCredential !== 'undefined',
-    hasSignalUnknownCredential: typeof credCtor?.signalUnknownCredential === 'function',
-    hasSignalAllAcceptedCredentials: typeof credCtor?.signalAllAcceptedCredentials === 'function',
-    userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : undefined
-  });
-
   if (typeof window === 'undefined' || !rpId || !credentialId) {
-    debugPasskey('signalUnknownCredential:skipped', {
-      reason: !rpId ? 'missing_rpId' : !credentialId ? 'missing_credentialId' : 'no_window'
-    });
     return;
   }
 
+  const credCtor = window.PublicKeyCredential as PublicKeyCredentialWithSignal | undefined;
   if (typeof credCtor?.signalUnknownCredential !== 'function') {
-    debugPasskey('signalUnknownCredential:skipped', { reason: 'api_unsupported' });
     return;
   }
 
-  const startedAt = performance.now();
   try {
     await credCtor.signalUnknownCredential({ rpId, credentialId });
-    debugPasskey('signalUnknownCredential:resolved', {
-      rpId,
-      credentialId,
-      elapsedMs: Math.round(performance.now() - startedAt)
-    });
   } catch (err) {
-    const errObj = err as { name?: unknown; code?: unknown; message?: unknown } | null;
-    debugPasskey('signalUnknownCredential:rejected', {
-      rpId,
-      credentialId,
-      elapsedMs: Math.round(performance.now() - startedAt),
-      name: errObj?.name,
-      code: errObj?.code,
-      message: errObj?.message,
-      raw: String(err)
-    });
-    console.warn('Failed to signal unknown passkey credential:', err);
+    const { name } = extractErrorInfo(err);
+    // Safari/WebKit rejects Signal API calls made from Related Origins (cross-origin rpId) with SecurityError.
+    if (name !== 'SecurityError') {
+      console.warn('Failed to signal unknown passkey credential:', err);
+    }
   }
 }
 
 export function formatPasskeyError(error: unknown): string {
-  if (error && typeof error === 'object' && 'message' in error) {
-    const message = (error as { message?: unknown }).message;
-    if (typeof message === 'string' && message.trim()) {
-      return message;
-    }
+  const { message } = extractErrorInfo(error);
+  if (message?.trim()) {
+    return message;
   }
 
   return String(error);
+}
+
+export async function handlePasskeySignInError(
+  error: unknown,
+  options?: {
+    rpId?: string | null;
+    credentialId?: string | null;
+  }
+): Promise<void> {
+  if (isPasskeyCancelledError(error)) {
+    return;
+  }
+
+  if (isPasskeyNotFoundError(error)) {
+    await signalUnknownPasskeyCredential(options?.rpId, options?.credentialId);
+    toast(m.passkey_not_found_error(), { type: 'error' });
+    return;
+  }
+
+  if (isPasskeyInvalidDomainError(error)) {
+    toast(m.passkey_invalid_domain_error(), { type: 'error' });
+    return;
+  }
+
+  if (isPasskeyChallengeExpiredError(error)) {
+    toast(m.passkey_challenge_expired_error(), { type: 'error' });
+    return;
+  }
+
+  if (isPasskeyAuthFailedError(error)) {
+    toast(m.passkey_auth_failed_error(), { type: 'error' });
+    return;
+  }
+
+  console.error('Failed to sign in with passkey:', error);
+  toastErrorWithCopy(
+    m.passkey_sign_in_failed(),
+    formatPasskeyError(error),
+    'Failed to sign in with passkey.'
+  );
+}
+
+export function handlePasskeyAddError(error: unknown): void {
+  if (isPasskeyCancelledError(error)) {
+    return;
+  }
+
+  if (isPasskeyPreviouslyRegisteredError(error)) {
+    toast(m.passkey_previously_registered(), { type: 'warning' });
+    return;
+  }
+
+  if (isPasskeyInvalidDomainError(error)) {
+    toast(m.passkey_invalid_domain_error(), { type: 'error' });
+    return;
+  }
+
+  if (isPasskeyChallengeExpiredError(error)) {
+    toast(m.passkey_challenge_expired_error(), { type: 'error' });
+    return;
+  }
+
+  if (isPasskeyUnsupportedAuthenticatorError(error)) {
+    toast(m.passkey_authenticator_unsupported_error(), { type: 'error' });
+    return;
+  }
+
+  console.error('Failed to add passkey:', error);
+  toastErrorWithCopy(m.passkey_add_failed(), formatPasskeyError(error), 'Failed to add passkey.');
 }

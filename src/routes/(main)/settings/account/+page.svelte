@@ -5,9 +5,8 @@
   import { page } from '$app/state';
   import { hasBoundEmail } from '$lib/auth/email';
   import {
-    debugPasskey,
     formatPasskeyError,
-    isPasskeyCancelledError,
+    handlePasskeyAddError,
     isWebAuthnSupported,
     signalUnknownPasskeyCredential
   } from '$lib/auth/passkey';
@@ -53,51 +52,20 @@
 
     isAddingPasskey = true;
     const trimmedName = newPasskeyName.trim();
-    debugPasskey('addPasskey:start', {
-      origin: window.location.origin,
-      passkeyRpId: page.data.passkeyRpId ?? null,
-      hasCustomName: trimmedName.length > 0
-    });
     try {
       const result = await authClient.passkey.addPasskey(
         trimmedName ? { name: trimmedName } : undefined
       );
-      debugPasskey('addPasskey:result', {
-        hasData: !!result?.data,
-        error: result?.error ?? null,
-        errorKeys: result?.error ? Object.keys(result.error) : [],
-        credentialID: result?.data?.credentialID,
-        deviceType: result?.data?.deviceType,
-        backedUp: result?.data?.backedUp,
-        aaguid: result?.data?.aaguid
-      });
       if (result?.error) {
-        if (isPasskeyCancelledError(result.error)) {
-          return;
-        }
-        throw result.error;
+        handlePasskeyAddError(result.error);
+        return;
       }
 
       newPasskeyName = '';
       toast(m.passkey_added(), { type: 'success' });
       await invalidateAll();
     } catch (error) {
-      const errObj = error as { name?: unknown; code?: unknown; message?: unknown } | null;
-      debugPasskey('addPasskey:catch', {
-        name: errObj?.name,
-        code: errObj?.code,
-        message: errObj?.message,
-        raw: String(error)
-      });
-      if (isPasskeyCancelledError(error)) {
-        return;
-      }
-      console.error('Failed to add passkey:', error);
-      toastErrorWithCopy(
-        m.passkey_add_failed(),
-        formatPasskeyError(error),
-        'Failed to add passkey.'
-      );
+      handlePasskeyAddError(error);
     } finally {
       isAddingPasskey = false;
     }
@@ -154,24 +122,14 @@
     const targetId = passkeyToDelete.id;
     const targetCredentialId = passkeyToDelete.credentialID;
     deletingPasskeyId = targetId;
-    debugPasskey('deletePasskey:start', {
-      targetId,
-      targetCredentialId,
-      passkeyRpId: page.data.passkeyRpId ?? null
-    });
     try {
       const result = await authClient.passkey.deletePasskey({ id: targetId });
-      debugPasskey('deletePasskey:result', {
-        targetId,
-        hasError: !!result?.error,
-        error: result?.error ?? null
-      });
       if (result?.error) {
         throw result.error;
       }
 
       passkeyToDelete = null;
-      await signalUnknownPasskeyCredential(page.data.passkeyRpId, targetCredentialId);
+      void signalUnknownPasskeyCredential(page.data.passkeyRpId, targetCredentialId);
       toast(m.passkey_deleted(), { type: 'success' });
       await invalidateAll();
     } catch (error) {

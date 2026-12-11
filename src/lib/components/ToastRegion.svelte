@@ -17,6 +17,13 @@
     info: 'border-info'
   };
 
+  const TYPE_ACTION_BUTTONS: Record<ToastType, string> = {
+    success: 'btn-success',
+    error: 'btn-error',
+    warning: 'btn-warning',
+    info: 'btn-info'
+  };
+
   /**
    * Out-transition for the fake layout holder: it occupies exactly the toast's
    * original height and collapses to zero on exit, so the toasts below glide up
@@ -63,7 +70,7 @@
           {#if t.action.href}
             <a
               href={t.action.href}
-              class="btn btn-primary btn-xs shrink-0"
+              class="btn btn-outline {TYPE_ACTION_BUTTONS[t.type]} btn-xs shrink-0"
               onclick={() => toastStore.dismiss(t.id)}
             >
               {t.action.label}
@@ -71,7 +78,7 @@
           {:else}
             <button
               type="button"
-              class="btn btn-primary btn-xs shrink-0"
+              class="btn btn-outline {TYPE_ACTION_BUTTONS[t.type]} btn-xs shrink-0"
               onclick={() => {
                 toastStore.dismiss(t.id);
                 t.action?.onClick?.();

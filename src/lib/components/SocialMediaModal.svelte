@@ -6,6 +6,7 @@
     MODAL_QUERY_PARAM,
     type ModalQueryValue
   } from '$lib/utils/index.client';
+  import { portal } from '$lib/actions/portal';
   import FancyButton from './FancyButton.svelte';
 
   interface Props {
@@ -28,16 +29,14 @@
     showTrigger = true
   }: Props = $props();
 
-  let dialogElement: HTMLDialogElement | undefined = $state(undefined);
+  let isModalOpen = $state(false);
 
   const openDialog = () => {
-    if (dialogElement && !dialogElement.open) {
-      dialogElement.showModal();
-    }
+    isModalOpen = true;
   };
 
   const closeDialog = () => {
-    dialogElement?.close();
+    isModalOpen = false;
     if (modalId) {
       void clearModalQuery(modalId);
     }
@@ -49,35 +48,31 @@
     if (page.url.searchParams.get(MODAL_QUERY_PARAM) === modalId) {
       openDialog();
     } else {
-      dialogElement?.close();
+      isModalOpen = false;
     }
   });
-
-  // Close modal when clicking backdrop
-  const handleDialogClick = (event: MouseEvent) => {
-    if (event.target === dialogElement) {
-      closeDialog();
-    }
-  };
-
-  // Close modal on Escape key
-  const handleKeydown = (event: KeyboardEvent) => {
-    if (event.key === 'Escape') {
-      closeDialog();
-    }
-  };
 </script>
+
+<svelte:window
+  onkeydown={(event) => {
+    if (isModalOpen && event.key === 'Escape') {
+      closeDialog();
+    }
+  }}
+/>
 
 {#if showTrigger}
   <FancyButton callback={openDialog} class={klass} text={name} {href} stayExpandedOnWideScreens />
 {/if}
 
 {#if description || image}
-  <dialog
-    bind:this={dialogElement}
-    class="modal"
-    onclick={handleDialogClick}
-    onkeydown={handleKeydown}
+  <div
+    use:portal
+    class="modal z-1100"
+    class:modal-open={isModalOpen}
+    role="dialog"
+    aria-modal="true"
+    aria-label={name}
   >
     <div class="modal-box relative max-h-[90vh] max-w-xl">
       <button
@@ -106,5 +101,8 @@
         {/if}
       </div>
     </div>
-  </dialog>
+    <button type="button" class="modal-backdrop" onclick={closeDialog}>
+      {m.close()}
+    </button>
+  </div>
 {/if}

@@ -3,17 +3,10 @@
   import { page } from '$app/state';
   import { authClient } from '$lib/auth/client';
   import { withPostLoginMarker } from '$lib/auth/email';
-  import {
-    debugPasskey,
-    formatPasskeyError,
-    isPasskeyCancelledError,
-    isPasskeyNotFoundError,
-    isWebAuthnSupported,
-    signalUnknownPasskeyCredential
-  } from '$lib/auth/passkey';
+  import { handlePasskeySignInError, isWebAuthnSupported } from '$lib/auth/passkey';
   import { base, resolve } from '$app/paths';
   import { getProviders, pageTitle } from '$lib/utils';
-  import { toast, toastErrorWithCopy } from '$lib/notifications/toast.svelte';
+  import { toastErrorWithCopy } from '$lib/notifications/toast.svelte';
   import { onMount } from 'svelte';
 
   // Preserve the OAuth query string so that after sign-in the plugin
@@ -35,57 +28,20 @@
     if (isSigningInPasskey || signingInProvider !== null) return;
 
     isSigningInPasskey = true;
-    debugPasskey('signIn:start', {
-      source: 'OAuthSignIn',
-      origin: window.location.origin,
-      passkeyRpId: page.data.passkeyRpId ?? null
-    });
     try {
       const result = await authClient.signIn.passkey({ returnWebAuthnResponse: true });
-      const webauthnResponse = 'webauthn' in result ? result.webauthn?.response : undefined;
-      debugPasskey('signIn:result', {
-        source: 'OAuthSignIn',
-        hasData: !!result.data,
-        error: result.error ?? null,
-        errorKeys: result.error ? Object.keys(result.error) : [],
-        hasWebauthn: 'webauthn' in result,
-        webauthnId: webauthnResponse?.id,
-        webauthnRawId: webauthnResponse?.rawId,
-        isCancelled: result.error ? isPasskeyCancelledError(result.error) : false,
-        isNotFound: result.error ? isPasskeyNotFoundError(result.error) : false
-      });
       if (result.error) {
-        if (isPasskeyCancelledError(result.error)) {
-          return;
-        }
-        if (isPasskeyNotFoundError(result.error)) {
-          const credentialId = webauthnResponse?.id;
-          await signalUnknownPasskeyCredential(page.data.passkeyRpId, credentialId);
-          toast(m.passkey_not_found_error(), { type: 'error' });
-          return;
-        }
-        throw result.error;
+        const credentialId = 'webauthn' in result ? result.webauthn?.response?.id : undefined;
+        await handlePasskeySignInError(result.error, {
+          rpId: page.data.passkeyRpId,
+          credentialId
+        });
+        return;
       }
 
       window.location.assign(callbackURL);
     } catch (error) {
-      const errObj = error as { name?: unknown; code?: unknown; message?: unknown } | null;
-      debugPasskey('signIn:catch', {
-        source: 'OAuthSignIn',
-        name: errObj?.name,
-        code: errObj?.code,
-        message: errObj?.message,
-        raw: String(error)
-      });
-      if (isPasskeyCancelledError(error)) {
-        return;
-      }
-      console.error('Failed to sign in with passkey:', error);
-      toastErrorWithCopy(
-        m.passkey_sign_in_failed(),
-        formatPasskeyError(error),
-        'Failed to sign in with passkey.'
-      );
+      await handlePasskeySignInError(error, { rpId: page.data.passkeyRpId });
     } finally {
       isSigningInPasskey = false;
     }

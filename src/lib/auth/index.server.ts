@@ -79,12 +79,6 @@ function createAuth() {
     .filter((host): host is string => !!host);
 
   const passkeyConfig = getPasskeyConfig();
-  console.info('[passkey-debug] config', {
-    rpID: passkeyConfig.rpID,
-    rpName: passkeyConfig.rpName,
-    origins: passkeyConfig.origins,
-    webauthnRelatedOrigins: passkeyConfig.webauthnRelatedOrigins
-  });
 
   return betterAuth({
     ...(allowedHosts.length > 0
@@ -190,34 +184,6 @@ function createAuth() {
     },
     hooks: {
       after: createAuthMiddleware(async (ctx) => {
-        if (ctx.path?.startsWith('/passkey/')) {
-          const returned = ctx.context.returned;
-          let summary: Record<string, unknown>;
-          if (returned instanceof Error) {
-            const errObj = returned as Error & {
-              status?: unknown;
-              statusCode?: unknown;
-              body?: unknown;
-            };
-            summary = {
-              ok: false,
-              name: errObj.name,
-              status: errObj.status ?? errObj.statusCode,
-              body: errObj.body,
-              message: errObj.message
-            };
-          } else {
-            summary = { ok: true, hasSession: !!ctx.context.newSession?.user.id };
-          }
-          console.info('[passkey-debug] endpoint', {
-            path: ctx.path,
-            host: ctx.headers?.get('host'),
-            origin: ctx.headers?.get('origin'),
-            userAgent: ctx.headers?.get('user-agent'),
-            returned: summary
-          });
-        }
-
         const userId = ctx.context.newSession?.user.id;
         if (!userId) {
           return;
