@@ -10,6 +10,7 @@
  * explicitly.
  */
 import type { MongoClient } from 'mongodb';
+import fallbackAaguids from './fallback-aaguids.json';
 import {
   ANONYMOUS_AAGUID,
   FIDO_MDS_COLLECTION,
@@ -131,7 +132,41 @@ export const normalizeAaguid = (aaguid?: string | null): string | null => {
   return normalized;
 };
 
-/** Best-effort lookup from the cached FIDO C-MDS snapshot; returns undefined on miss or DB error. */
+type FallbackAaguidRecord = {
+  name: string;
+  iconLight?: string;
+  iconDark?: string;
+};
+
+const FALLBACK_AAGUID_MAP = fallbackAaguids as Record<string, FallbackAaguidRecord>;
+
+/**
+ * Step 2 lookup from the final community snapshot (`passkeydeveloper/passkey-authenticator-aaguids`)
+ * per FIDO RP-Fallback guidance while software passkey providers migrate into FIDO C-MDS.
+ */
+export const lookupFallbackAaguidEntry = (aaguid?: string | null): FidoMdsEntry | undefined => {
+  const normalized = normalizeAaguid(aaguid);
+  if (!normalized) {
+    return undefined;
+  }
+
+  const entry = FALLBACK_AAGUID_MAP[normalized];
+  if (!entry) {
+    return undefined;
+  }
+
+  const iconLight = entry.iconLight ?? null;
+  const iconDark = entry.iconDark ?? iconLight;
+
+  return {
+    aaguid: normalized,
+    name: entry.name,
+    iconLight,
+    iconDark
+  };
+};
+
+/** Best-effort lookup: FIDO C-MDS snapshot first, then final local community snapshot fallback. */
 export const lookupFidoMdsEntry = async (
   client: MongoClient,
   aaguid?: string | null
@@ -143,9 +178,13 @@ export const lookupFidoMdsEntry = async (
 
   try {
     const snap = await getFidoMdsSnapshot(client);
-    return snap.entriesByAaguid.get(normalized);
+    const mdsEntry = snap.entriesByAaguid.get(normalized);
+    if (mdsEntry) {
+      return mdsEntry;
+    }
   } catch (err) {
     console.warn('[FIDO MDS Snapshot] Failed to look up AAGUID:', err);
-    return undefined;
   }
+
+  return lookupFallbackAaguidEntry(normalized);
 };
