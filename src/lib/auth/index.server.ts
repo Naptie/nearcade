@@ -4,6 +4,7 @@ import { mongodbAdapter } from 'better-auth/adapters/mongodb';
 import { jwt } from 'better-auth/plugins';
 import { apiKey } from '@better-auth/api-key';
 import { oauthProvider } from '@better-auth/oauth-provider';
+import { passkey } from '@better-auth/passkey';
 import { genericOAuth } from 'better-auth/plugins/generic-oauth';
 import { oneTimeToken } from 'better-auth/plugins';
 import { customSession } from 'better-auth/plugins';
@@ -19,6 +20,7 @@ import type { User } from './types';
 import { syncUserAvatarToOSSIfNeeded } from '$lib/images/avatar-sync.server';
 import { getCachedOAuthProfile } from './profile-cache';
 import { registerOAuthProviders, getTrustedOAuthProviders } from './providers';
+import { getPasskeyConfig } from './passkey.server';
 import { OAUTH_SCOPES } from './oauth/scopes';
 import { purgeUgcEntities } from '$lib/ugc/entries.server';
 import { API_TOKEN_PREFIX } from '$lib/api-tokens';
@@ -75,6 +77,8 @@ function createAuth() {
       }
     })
     .filter((host): host is string => !!host);
+
+  const passkeyConfig = getPasskeyConfig();
 
   return betterAuth({
     ...(allowedHosts.length > 0
@@ -163,6 +167,11 @@ function createAuth() {
           // Delete join requests
           await joinRequestsCollection.deleteMany({ userId: user.id });
 
+          // Delete passkeys
+          await db.collection('passkeys').deleteMany({
+            userId: { $in: [user.id, resolveId(user.id)] }
+          });
+
           await purgeUgcEntities('user', [user.id]);
         }
       }
@@ -186,6 +195,11 @@ function createAuth() {
     plugins: [
       genericOAuth({
         config: registerOAuthProviders()
+      }),
+      passkey({
+        rpID: passkeyConfig.rpID,
+        rpName: passkeyConfig.rpName,
+        ...(passkeyConfig.origins.length > 0 ? { origin: passkeyConfig.origins } : {})
       }),
       oneTimeToken({
         expiresIn: 2,

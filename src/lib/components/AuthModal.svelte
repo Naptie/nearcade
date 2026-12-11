@@ -4,6 +4,11 @@
   import { page } from '$app/state';
   import { authClient } from '$lib/auth/client';
   import { withPostLoginMarker } from '$lib/auth/email';
+  import {
+    formatPasskeyError,
+    isPasskeyCancelledError,
+    isWebAuthnSupported
+  } from '$lib/auth/passkey';
   import { resolve, base } from '$app/paths';
   import { getDisplayName, isAdminOrModerator, getProviders, userRouteId } from '$lib/utils';
   import { toastErrorWithCopy } from '$lib/notifications/toast.svelte';
@@ -25,6 +30,8 @@
   let redeemError = $state<string | null>(null);
   let isRedeemingCode = $state(false);
   let signingInProvider = $state<string | null>(null);
+  let isSigningInPasskey = $state(false);
+  let passkeySupported = $state(false);
 
   // Close modal when clicking backdrop
   const handleDialogClick = (event: MouseEvent) => {
@@ -100,7 +107,38 @@
     }
   };
 
+  const handlePasskeySignIn = async () => {
+    if (isSigningInPasskey || signingInProvider !== null) return;
+
+    isSigningInPasskey = true;
+    try {
+      const result = await authClient.signIn.passkey();
+      if (result.error) {
+        if (isPasskeyCancelledError(result.error)) {
+          return;
+        }
+        throw result.error;
+      }
+
+      dialogElement?.close();
+      window.location.assign(withPostLoginMarker(page.url));
+    } catch (error) {
+      if (isPasskeyCancelledError(error)) {
+        return;
+      }
+      console.error('Failed to sign in with passkey:', error);
+      toastErrorWithCopy(
+        m.passkey_sign_in_failed(),
+        formatPasskeyError(error),
+        'Failed to sign in with passkey.'
+      );
+    } finally {
+      isSigningInPasskey = false;
+    }
+  };
+
   onMount(() => {
+    passkeySupported = isWebAuthnSupported();
     window.addEventListener('nearcade-login', login);
 
     return () => {
@@ -145,17 +183,34 @@
 
       <div class="text-center">
         <h3 class="mb-4 text-lg font-bold">{m.sign_in()}</h3>
-        <div class="grid grid-cols-1 gap-4 px-4 md:grid-cols-2">
+        <div class="ss:gap-4 ss:px-4 grid grid-cols-2 gap-2">
+          {#if passkeySupported}
+            <button
+              type="button"
+              onclick={handlePasskeySignIn}
+              disabled={signingInProvider !== null || isSigningInPasskey}
+              aria-busy={isSigningInPasskey}
+              class="btn btn-outline btn-t w-full items-center gap-2 py-5 hover:bg-black hover:text-white sm:px-6 dark:hover:bg-white dark:hover:text-black"
+            >
+              {#if isSigningInPasskey}
+                <span class="loading loading-spinner"></span>
+              {:else}
+                <i class="fa-solid fa-key fa-lg"></i>
+              {/if}
+              <span class="not-sm:hidden">{m.sign_in_with_passkey()}</span>
+              <span class="not-2xs:hidden sm:hidden">{m.passkey()}</span>
+            </button>
+          {/if}
           {#each getProviders() as provider (provider.id)}
             <button
               type="button"
               onclick={() => handleProviderSignIn(provider.id)}
-              disabled={signingInProvider !== null}
+              disabled={signingInProvider !== null || isSigningInPasskey}
               aria-busy={signingInProvider === provider.id}
               class="btn btn-outline not-2xs:btn-circle btn-t w-full items-center gap-2 py-5 sm:px-6 {provider.class}"
             >
               {#if signingInProvider === provider.id}
-                <i class="fa-solid fa-spinner fa-spin fa-lg"></i>
+                <span class="loading loading-spinner"></span>
               {:else if provider.icon.startsWith('fa-')}
                 <i class="fa-brands fa-lg {provider.icon}"></i>
               {:else}
@@ -165,8 +220,8 @@
                   class="h-5 w-5 rounded-full"
                 />
               {/if}
-              <p class="not-sm:hidden">{m.sign_in_with({ provider: provider.name })}</p>
-              <p class="not-2xs:hidden sm:hidden">{provider.name}</p>
+              <span class="not-sm:hidden">{m.sign_in_with({ provider: provider.name })}</span>
+              <span class="not-2xs:hidden sm:hidden">{provider.name}</span>
             </button>
           {/each}
         </div>

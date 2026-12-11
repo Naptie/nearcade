@@ -219,6 +219,12 @@ export const initDatabase = async (mongo: MongoClient) => {
       .collection('accounts')
       .createIndex({ userId: 1, providerId: 1 }, { name: 'userId_1_providerId_1' }),
 
+    // passkeys
+    db.collection('passkeys').createIndex({ userId: 1 }, { name: 'userId_1' }),
+    db
+      .collection('passkeys')
+      .createIndex({ credentialID: 1 }, { name: 'credentialID_1', unique: true }),
+
     // notifications
     db
       .collection('notifications')

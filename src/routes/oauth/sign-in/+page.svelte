@@ -3,9 +3,15 @@
   import { page } from '$app/state';
   import { authClient } from '$lib/auth/client';
   import { withPostLoginMarker } from '$lib/auth/email';
+  import {
+    formatPasskeyError,
+    isPasskeyCancelledError,
+    isWebAuthnSupported
+  } from '$lib/auth/passkey';
   import { base, resolve } from '$app/paths';
   import { getProviders, pageTitle } from '$lib/utils';
   import { toastErrorWithCopy } from '$lib/notifications/toast.svelte';
+  import { onMount } from 'svelte';
 
   // Preserve the OAuth query string so that after sign-in the plugin
   // can continue the authorization flow automatically.
@@ -15,6 +21,41 @@
   let redeemError = $state<string | null>(null);
   let isRedeemingCode = $state(false);
   let signingInProvider = $state<string | null>(null);
+  let isSigningInPasskey = $state(false);
+  let passkeySupported = $state(false);
+
+  onMount(() => {
+    passkeySupported = isWebAuthnSupported();
+  });
+
+  const handlePasskeySignIn = async () => {
+    if (isSigningInPasskey || signingInProvider !== null) return;
+
+    isSigningInPasskey = true;
+    try {
+      const result = await authClient.signIn.passkey();
+      if (result.error) {
+        if (isPasskeyCancelledError(result.error)) {
+          return;
+        }
+        throw result.error;
+      }
+
+      window.location.assign(callbackURL);
+    } catch (error) {
+      if (isPasskeyCancelledError(error)) {
+        return;
+      }
+      console.error('Failed to sign in with passkey:', error);
+      toastErrorWithCopy(
+        m.passkey_sign_in_failed(),
+        formatPasskeyError(error),
+        'Failed to sign in with passkey.'
+      );
+    } finally {
+      isSigningInPasskey = false;
+    }
+  };
 
   const handleProviderSignIn = async (providerId: string) => {
     if (signingInProvider) return;
@@ -86,7 +127,7 @@
           <button
             type="button"
             onclick={() => handleProviderSignIn(provider.id)}
-            disabled={signingInProvider !== null}
+            disabled={signingInProvider !== null || isSigningInPasskey}
             aria-busy={signingInProvider === provider.id}
             class="btn btn-outline btn-t w-full items-center gap-2 py-5 {provider.class}"
           >
@@ -102,7 +143,24 @@
         {/each}
       </div>
 
-      <div class="divider my-2">OR</div>
+      {#if passkeySupported}
+        <button
+          type="button"
+          onclick={handlePasskeySignIn}
+          disabled={signingInProvider !== null || isSigningInPasskey}
+          aria-busy={isSigningInPasskey}
+          class="btn btn-outline btn-primary btn-t mt-3 w-full items-center gap-2 py-5"
+        >
+          {#if isSigningInPasskey}
+            <i class="fa-solid fa-spinner fa-spin fa-lg"></i>
+          {:else}
+            <i class="fa-solid fa-key fa-lg"></i>
+          {/if}
+          <span>{m.sign_in_with_passkey()}</span>
+        </button>
+      {/if}
+
+      <div class="divider my-2">{m.or()}</div>
 
       <div class="space-y-3 text-left">
         <div class="flex items-center gap-2">

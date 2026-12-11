@@ -4,7 +4,9 @@ import type { UniversityMember, University, Club, ClubMember } from '$lib/types'
 import mongo from '$lib/db/index.server';
 import redis, { ensureConnected } from '$lib/db/redis.server';
 import { hasBoundEmail } from '$lib/auth/email';
+import { auth } from '$lib/auth/index.server';
 import { m } from '$lib/paraglide/messages';
+import type { Passkey } from '@better-auth/passkey';
 import { ObjectId } from 'mongodb';
 import { getOrigin, sendWeChatTemplateMessage } from '$lib/utils/index.server';
 import { WECHAT_TEMPLATE_BIND_RESULT } from '$env/static/private';
@@ -150,6 +152,13 @@ export const load: PageServerLoad = async ({ parent, url, request }) => {
       .find({ id: { $in: clubIds } }, { projection: { _id: 0 } })
       .toArray();
 
+    let passkeys: Passkey[] = [];
+    try {
+      passkeys = await auth.api.listPasskeys({ headers: request.headers });
+    } catch (err) {
+      console.error('Error loading user passkeys:', err);
+    }
+
     return {
       userProfile,
       needsEmailUpdate,
@@ -159,6 +168,7 @@ export const load: PageServerLoad = async ({ parent, url, request }) => {
       // Include wechat in available if not already bound
       canBindWechat: !boundProviders.includes('wechat'),
       wechatBindResult,
+      passkeys,
       universities: universities.map((university) => ({
         ...university,
         joinedAt: universityMemberships.find((m) => m.universityId === university.id)!.joinedAt
@@ -181,6 +191,7 @@ export const load: PageServerLoad = async ({ parent, url, request }) => {
       availableProviders: SUPPORTED_PROVIDERS,
       canBindWechat: true,
       wechatBindResult,
+      passkeys: [] as Passkey[],
       university: null,
       clubs: []
     };

@@ -4,12 +4,19 @@
   import { base, resolve } from '$app/paths';
   import { page } from '$app/state';
   import { hasBoundEmail } from '$lib/auth/email';
+  import {
+    formatPasskeyError,
+    isPasskeyCancelledError,
+    isWebAuthnSupported
+  } from '$lib/auth/passkey';
   import { m } from '$lib/paraglide/messages';
   import { formatDate, getProviders, getUserTypeLabel, pageTitle } from '$lib/utils';
   import { authClient } from '$lib/auth/client';
   import { toast, toastErrorWithCopy } from '$lib/notifications/toast.svelte';
+  import ConfirmationModal from '$lib/components/ConfirmationModal.svelte';
   import InlineAlert from '$lib/components/InlineAlert.svelte';
   import ProviderCard from '$lib/components/ProviderCard.svelte';
+  import { onMount } from 'svelte';
   import type { PageData } from './$types';
 
   let { data }: { data: PageData } = $props();
@@ -23,6 +30,126 @@
   let isDeletingAccount = $state(false);
   let bindingProvider = $state<string | null>(null);
   let currentEmailIsBound = $derived(hasBoundEmail(data.userProfile?.email));
+
+  // Passkey management state
+  let passkeySupported = $state(false);
+  let newPasskeyName = $state('');
+  let isAddingPasskey = $state(false);
+  let editingPasskeyId = $state<string | null>(null);
+  let editingPasskeyName = $state('');
+  let isRenamingPasskey = $state(false);
+  let deletingPasskeyId = $state<string | null>(null);
+  let showDeletePasskeyConfirm = $state(false);
+  let passkeyToDelete = $state<(typeof data.passkeys)[number] | null>(null);
+
+  onMount(() => {
+    passkeySupported = isWebAuthnSupported();
+  });
+
+  const handleAddPasskey = async () => {
+    if (isAddingPasskey || !passkeySupported) return;
+
+    isAddingPasskey = true;
+    try {
+      const trimmedName = newPasskeyName.trim();
+      const result = await authClient.passkey.addPasskey(
+        trimmedName ? { name: trimmedName } : undefined
+      );
+      if (result?.error) {
+        if (isPasskeyCancelledError(result.error)) {
+          return;
+        }
+        throw result.error;
+      }
+
+      newPasskeyName = '';
+      toast(m.passkey_added(), { type: 'success' });
+      await invalidateAll();
+    } catch (error) {
+      if (isPasskeyCancelledError(error)) {
+        return;
+      }
+      console.error('Failed to add passkey:', error);
+      toastErrorWithCopy(
+        m.passkey_add_failed(),
+        formatPasskeyError(error),
+        'Failed to add passkey.'
+      );
+    } finally {
+      isAddingPasskey = false;
+    }
+  };
+
+  const startRenamePasskey = (passkey: (typeof data.passkeys)[number]) => {
+    editingPasskeyId = passkey.id;
+    editingPasskeyName = passkey.name ?? '';
+  };
+
+  const cancelRenamePasskey = () => {
+    editingPasskeyId = null;
+    editingPasskeyName = '';
+  };
+
+  const handleRenamePasskey = async (id: string) => {
+    if (isRenamingPasskey) return;
+    const trimmed = editingPasskeyName.trim();
+    if (!trimmed) {
+      toast(m.passkey_name_required(), { type: 'warning' });
+      return;
+    }
+
+    isRenamingPasskey = true;
+    try {
+      const result = await authClient.passkey.updatePasskey({ id, name: trimmed });
+      if (result?.error) {
+        throw result.error;
+      }
+
+      cancelRenamePasskey();
+      toast(m.passkey_renamed(), { type: 'success' });
+      await invalidateAll();
+    } catch (error) {
+      console.error('Failed to rename passkey:', error);
+      toastErrorWithCopy(
+        m.passkey_rename_failed(),
+        formatPasskeyError(error),
+        'Failed to rename passkey.'
+      );
+    } finally {
+      isRenamingPasskey = false;
+    }
+  };
+
+  const confirmDeletePasskey = (passkey: (typeof data.passkeys)[number]) => {
+    passkeyToDelete = passkey;
+    showDeletePasskeyConfirm = true;
+  };
+
+  const handleDeletePasskey = async () => {
+    if (!passkeyToDelete || deletingPasskeyId) return;
+
+    const targetId = passkeyToDelete.id;
+    deletingPasskeyId = targetId;
+    try {
+      const result = await authClient.passkey.deletePasskey({ id: targetId });
+      if (result?.error) {
+        throw result.error;
+      }
+
+      passkeyToDelete = null;
+      toast(m.passkey_deleted(), { type: 'success' });
+      await invalidateAll();
+    } catch (error) {
+      console.error('Failed to delete passkey:', error);
+      toastErrorWithCopy(
+        m.passkey_delete_failed(),
+        formatPasskeyError(error),
+        'Failed to delete passkey.'
+      );
+    } finally {
+      deletingPasskeyId = null;
+    }
+  };
 
   // Store WeChat bind result in local state to prevent it from disappearing when URL changes
   let wechatBindResult = $derived(data.wechatBindResult);
@@ -360,6 +487,133 @@
     {/if}
   </div>
 
+  <!-- Passkeys -->
+  <div class="bg-base-200 mb-6 rounded-lg">
+    <h2 class="text-xl font-semibold">{m.passkeys()}</h2>
+    <p class="text-base-content/70 mb-4 text-sm">{m.passkeys_description()}</p>
+
+    {#if !passkeySupported}
+      <InlineAlert type="warning" class="mb-4">{m.passkey_unsupported()}</InlineAlert>
+    {/if}
+
+    <form
+      class="mb-4 flex flex-col gap-2 sm:flex-row"
+      onsubmit={(event) => {
+        event.preventDefault();
+        handleAddPasskey();
+      }}
+    >
+      <input
+        type="text"
+        class="input input-bordered w-full"
+        bind:value={newPasskeyName}
+        placeholder={m.passkey_name_placeholder()}
+        maxlength={64}
+        disabled={!passkeySupported || isAddingPasskey}
+      />
+      <button
+        type="submit"
+        class="btn btn-primary btn-soft"
+        disabled={!passkeySupported || isAddingPasskey}
+      >
+        {#if isAddingPasskey}
+          <span class="loading loading-spinner loading-xs"></span>
+          {m.passkey_adding()}
+        {:else}
+          <i class="fa-solid fa-key"></i>
+          {m.passkey_add()}
+        {/if}
+      </button>
+    </form>
+
+    {#if data.passkeys && data.passkeys.length > 0}
+      <div class="space-y-3">
+        {#each data.passkeys as passkey (passkey.id)}
+          <div
+            class="bg-base-100 flex flex-col gap-3 rounded-lg p-4 sm:flex-row sm:items-center sm:justify-between"
+          >
+            <div class="min-w-0 flex-1 space-y-1">
+              {#if editingPasskeyId === passkey.id}
+                <form
+                  class="flex items-center gap-2"
+                  onsubmit={(event) => {
+                    event.preventDefault();
+                    handleRenamePasskey(passkey.id);
+                  }}
+                >
+                  <input
+                    type="text"
+                    class="input input-bordered input-sm w-full max-w-xs"
+                    bind:value={editingPasskeyName}
+                    maxlength={64}
+                    disabled={isRenamingPasskey}
+                  />
+                  <button type="submit" class="btn btn-primary btn-sm" disabled={isRenamingPasskey}>
+                    {m.confirm()}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-ghost btn-sm"
+                    onclick={cancelRenamePasskey}
+                    disabled={isRenamingPasskey}
+                  >
+                    {m.cancel()}
+                  </button>
+                </form>
+              {:else}
+                <div class="flex flex-wrap items-center gap-2">
+                  <i class="fa-solid fa-key text-primary"></i>
+                  <span class="font-medium break-all">
+                    {passkey.name || m.passkey_unnamed()}
+                  </span>
+                  <span class="badge badge-sm badge-ghost">
+                    {passkey.deviceType === 'multiDevice'
+                      ? m.passkey_device_multi()
+                      : m.passkey_device_single()}
+                  </span>
+                </div>
+                {#if passkey.createdAt}
+                  <p class="text-base-content/60 text-xs">
+                    {m.created_at()}: {formatDate(passkey.createdAt)}
+                  </p>
+                {/if}
+              {/if}
+            </div>
+
+            {#if editingPasskeyId !== passkey.id}
+              <div class="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  class="btn btn-ghost btn-sm"
+                  onclick={() => startRenamePasskey(passkey)}
+                  aria-label={m.rename()}
+                >
+                  <i class="fa-solid fa-pen"></i>
+                  <span class="not-ss:hidden">{m.rename()}</span>
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-soft btn-error btn-sm"
+                  onclick={() => confirmDeletePasskey(passkey)}
+                  disabled={deletingPasskeyId === passkey.id}
+                  aria-label={m.delete()}
+                >
+                  <i class="fa-solid fa-trash"></i>
+                  <span class="not-ss:hidden">{m.delete()}</span>
+                </button>
+              </div>
+            {/if}
+          </div>
+        {/each}
+      </div>
+    {:else}
+      <div class="text-base-content/60 bg-base-100 rounded-lg py-6 text-center text-sm">
+        <i class="fa-solid fa-key mb-2 text-xl"></i>
+        <p>{m.passkey_empty()}</p>
+      </div>
+    {/if}
+  </div>
+
   <!-- Danger Zone -->
   <div class="bg-error/10 border-error/20 rounded-lg border p-4 sm:p-6">
     <h2 class="text-error mb-4 text-xl font-semibold">{m.danger_zone()}</h2>
@@ -571,3 +825,17 @@
     </div>
   </div>
 </div>
+
+<!-- Delete Passkey Confirmation Modal -->
+<ConfirmationModal
+  bind:isOpen={showDeletePasskeyConfirm}
+  title={m.passkey_confirm_delete_title()}
+  message={m.passkey_confirm_delete_message({
+    name: passkeyToDelete?.name || m.passkey_unnamed()
+  })}
+  confirmText={m.delete()}
+  onConfirm={handleDeletePasskey}
+  onCancel={() => {
+    passkeyToDelete = null;
+  }}
+/>
