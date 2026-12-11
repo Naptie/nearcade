@@ -7,6 +7,11 @@ export function isWebAuthnSupported(): boolean {
   );
 }
 
+export function debugPasskey(event: string, details: Record<string, unknown>): void {
+  if (typeof console === 'undefined') return;
+  console.info('[passkey-debug]', event, details);
+}
+
 const CANCELLED_ERROR_CODES = new Set([
   'AUTH_CANCELLED',
   'REGISTRATION_CANCELLED',
@@ -39,24 +44,61 @@ export function isPasskeyNotFoundError(error: unknown): boolean {
 
 type PublicKeyCredentialWithSignal = typeof PublicKeyCredential & {
   signalUnknownCredential?: (options: { rpId: string; credentialId: string }) => Promise<void>;
+  signalAllAcceptedCredentials?: unknown;
 };
 
 export async function signalUnknownPasskeyCredential(
   rpId: string | null | undefined,
   credentialId: string | null | undefined
 ): Promise<void> {
+  const credCtor =
+    typeof window !== 'undefined'
+      ? (window.PublicKeyCredential as PublicKeyCredentialWithSignal | undefined)
+      : undefined;
+
+  debugPasskey('signalUnknownCredential:start', {
+    origin: typeof window !== 'undefined' ? window.location.origin : undefined,
+    rpId: rpId ?? null,
+    credentialId: credentialId ?? null,
+    credentialIdLength: credentialId?.length ?? 0,
+    hasPublicKeyCredential:
+      typeof window !== 'undefined' && typeof window.PublicKeyCredential !== 'undefined',
+    hasSignalUnknownCredential: typeof credCtor?.signalUnknownCredential === 'function',
+    hasSignalAllAcceptedCredentials: typeof credCtor?.signalAllAcceptedCredentials === 'function',
+    userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : undefined
+  });
+
   if (typeof window === 'undefined' || !rpId || !credentialId) {
+    debugPasskey('signalUnknownCredential:skipped', {
+      reason: !rpId ? 'missing_rpId' : !credentialId ? 'missing_credentialId' : 'no_window'
+    });
     return;
   }
 
-  const credCtor = window.PublicKeyCredential as PublicKeyCredentialWithSignal | undefined;
   if (typeof credCtor?.signalUnknownCredential !== 'function') {
+    debugPasskey('signalUnknownCredential:skipped', { reason: 'api_unsupported' });
     return;
   }
 
+  const startedAt = performance.now();
   try {
     await credCtor.signalUnknownCredential({ rpId, credentialId });
+    debugPasskey('signalUnknownCredential:resolved', {
+      rpId,
+      credentialId,
+      elapsedMs: Math.round(performance.now() - startedAt)
+    });
   } catch (err) {
+    const errObj = err as { name?: unknown; code?: unknown; message?: unknown } | null;
+    debugPasskey('signalUnknownCredential:rejected', {
+      rpId,
+      credentialId,
+      elapsedMs: Math.round(performance.now() - startedAt),
+      name: errObj?.name,
+      code: errObj?.code,
+      message: errObj?.message,
+      raw: String(err)
+    });
     console.warn('Failed to signal unknown passkey credential:', err);
   }
 }

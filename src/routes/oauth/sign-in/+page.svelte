@@ -4,6 +4,7 @@
   import { authClient } from '$lib/auth/client';
   import { withPostLoginMarker } from '$lib/auth/email';
   import {
+    debugPasskey,
     formatPasskeyError,
     isPasskeyCancelledError,
     isPasskeyNotFoundError,
@@ -34,15 +35,32 @@
     if (isSigningInPasskey || signingInProvider !== null) return;
 
     isSigningInPasskey = true;
+    debugPasskey('signIn:start', {
+      source: 'OAuthSignIn',
+      origin: window.location.origin,
+      passkeyRpId: page.data.passkeyRpId ?? null
+    });
     try {
       const result = await authClient.signIn.passkey({ returnWebAuthnResponse: true });
+      const webauthnResponse = 'webauthn' in result ? result.webauthn?.response : undefined;
+      debugPasskey('signIn:result', {
+        source: 'OAuthSignIn',
+        hasData: !!result.data,
+        error: result.error ?? null,
+        errorKeys: result.error ? Object.keys(result.error) : [],
+        hasWebauthn: 'webauthn' in result,
+        webauthnId: webauthnResponse?.id,
+        webauthnRawId: webauthnResponse?.rawId,
+        isCancelled: result.error ? isPasskeyCancelledError(result.error) : false,
+        isNotFound: result.error ? isPasskeyNotFoundError(result.error) : false
+      });
       if (result.error) {
         if (isPasskeyCancelledError(result.error)) {
           return;
         }
         if (isPasskeyNotFoundError(result.error)) {
-          const credentialId = 'webauthn' in result ? result.webauthn?.response?.id : undefined;
-          void signalUnknownPasskeyCredential(page.data.passkeyRpId, credentialId);
+          const credentialId = webauthnResponse?.id;
+          await signalUnknownPasskeyCredential(page.data.passkeyRpId, credentialId);
           toast(m.passkey_not_found_error(), { type: 'error' });
           return;
         }
@@ -51,6 +69,14 @@
 
       window.location.assign(callbackURL);
     } catch (error) {
+      const errObj = error as { name?: unknown; code?: unknown; message?: unknown } | null;
+      debugPasskey('signIn:catch', {
+        source: 'OAuthSignIn',
+        name: errObj?.name,
+        code: errObj?.code,
+        message: errObj?.message,
+        raw: String(error)
+      });
       if (isPasskeyCancelledError(error)) {
         return;
       }
