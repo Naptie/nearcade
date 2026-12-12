@@ -73,7 +73,7 @@
     "svelte": "^5.56.4",
     "svelte-check": "^4.7.2",
     "tailwindcss": "^4.3.2",
-    "terser": "^5.49.0",
+    "terser": "^5.51.3",
     "three": "^0.184.0",
     "tsx": "^4.23.0",
     "typescript": "^6.0.3",
