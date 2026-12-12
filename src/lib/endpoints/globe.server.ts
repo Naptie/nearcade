@@ -11,7 +11,7 @@ import {
   combineMongoFilters
 } from '$lib/utils/shops/filter-query.server';
 import { isShopOpenAt } from '$lib/utils/shops/derived';
-import type { ShopFilterState } from '$lib/schemas/shop-filter';
+import { emptyShopFilterState, type ShopFilterState } from '$lib/schemas/shop-filter';
 
 export type GlobeAttendanceTotals = Array<{ gameId: number; total: number }>;
 export type GlobeAttendanceMap = Map<string, GlobeAttendanceTotals>;
@@ -172,7 +172,7 @@ const getGlobeShopFilter = ({ titleIds = [], filter }: GlobeShopFilters): Filter
           games: { $all: titleIds.map((titleId) => ({ $elemMatch: { titleId } })) }
         } as Filter<Shop>)
       : null,
-    filter ? (buildShopMongoFilter(filter) as Filter<Shop>) : null
+    buildShopMongoFilter(filter ?? emptyShopFilterState())
   );
 
 /**

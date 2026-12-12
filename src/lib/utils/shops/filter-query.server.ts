@@ -272,7 +272,7 @@ export const buildShopMongoFilter = (filter: ShopFilterState): Filter<Shop> => {
   if (hoursFilter) parts.push(hoursFilter);
   if (filter.status?.closed === 'only') {
     parts.push({ isClosed: true } as Filter<Shop>);
-  } else if (filter.status?.closed === 'exclude' || filter.hours?.openNow) {
+  } else if (filter.status?.closed !== 'include' || filter.hours?.openNow) {
     parts.push({ isClosed: { $ne: true } } as Filter<Shop>);
   }
   if (filter.advanced?.claim === 'claimed') {
@@ -478,8 +478,11 @@ export const buildShopMeiliFilter = (filter: ShopFilterState): string | null => 
       parts.push(`stats.distinctTitleCount <= ${filter.machines.distinctTitles.max}`);
     }
   }
+  // `exclude` is the default, so an omitted status also hides closed shops.
+  // The index materializes `isClosed` as a boolean, so matching `false` never
+  // misses a document for a missing attribute.
   if (filter.status?.closed === 'only') parts.push('isClosed = true');
-  if (filter.status?.closed === 'exclude') parts.push('isClosed = false');
+  else if (filter.status?.closed !== 'include') parts.push('isClosed = false');
   if (filter.advanced?.claim === 'claimed') parts.push('isClaimed = true');
   if (filter.advanced?.claim === 'unclaimed') parts.push('isClaimed = false');
   const createdAtAfter = toDateOrUndefined(filter.advanced?.createdAfter);

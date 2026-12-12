@@ -482,8 +482,8 @@ export const shopsListQuerySchema = paginationQuerySchema.extend({
     .optional()
     .describe(
       bilingual(
-        '结构化筛选状态（base64url JSON，v:1）。',
-        'Structured filter state (base64url JSON, v:1).'
+        '结构化筛选状态（base64url JSON，v:1）。省略时默认隐藏已闭店店铺。',
+        'Structured filter state (base64url JSON, v:1). Defaults to exclude (hide permanently closed shops).'
       )
     ),
   includeTimeInfo: includeTimeInfoSchema

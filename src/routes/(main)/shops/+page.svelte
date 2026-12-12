@@ -465,7 +465,7 @@
           <i class="fa-solid fa-xmark text-xs"></i>
         </button>
       {/if}
-      {#if data.filter.status?.closed && data.filter.status.closed !== 'include'}
+      {#if data.filter.status?.closed && data.filter.status.closed !== 'exclude'}
         <button
           type="button"
           class="btn btn-xs btn-primary btn-soft rounded-full"
@@ -474,8 +474,8 @@
               delete filter.status;
             })}
         >
-          {data.filter.status.closed === 'exclude'
-            ? m.filter_closed_exclude()
+          {data.filter.status.closed === 'include'
+            ? m.filter_closed_include()
             : m.filter_closed_only()}
           <i class="fa-solid fa-xmark text-xs"></i>
         </button>

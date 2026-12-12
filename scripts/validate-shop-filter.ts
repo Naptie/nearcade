@@ -342,7 +342,10 @@ const evalExpr = (games: FixtureGame[], expr: ShopFilterGameExpr): boolean =>
       );
 
 /** Minimal in-memory interpreter for the Mongo subset the builder emits. */
-const evalMongo = (filter: Record<string, unknown>, shop: { games: FixtureGame[] }): boolean => {
+const evalMongo = (
+  filter: Record<string, unknown>,
+  shop: { games: FixtureGame[]; isClosed?: boolean }
+): boolean => {
   const entries = Object.entries(filter);
   return entries.every(([key, value]) => {
     if (key === '$and')
@@ -350,6 +353,10 @@ const evalMongo = (filter: Record<string, unknown>, shop: { games: FixtureGame[]
     if (key === '$or')
       return (value as Record<string, unknown>[]).some((part) => evalMongo(part, shop));
     if (key === '$expr') return true; // stats predicates are out of scope here
+    if (key === 'isClosed') {
+      if (value === true) return shop.isClosed === true;
+      return shop.isClosed !== (value as { $ne: boolean }).$ne;
+    }
     if (key === 'games.titleId')
       return shop.games.some((game) => (value as { $in: number[] }).$in.includes(game.titleId));
     if (key === 'aggGames') {
@@ -402,17 +409,63 @@ suite('games/expression-translation', async () => {
   assert.ok(JSON.stringify(titleOnly).includes('games.titleId'));
 });
 
+// ── Suite: closed shops are hidden unless explicitly requested ──────────────
+// `exclude` is the default: an omitted `status.closed` must behave exactly like
+// `exclude`, while `include` is the explicit opt-in and `only` the inverse.
+suite('status/closed-defaults-to-hidden', async () => {
+  const matchesClosed = (state: ShopFilterState) =>
+    evalMongo(buildShopMongoFilter(state) as Record<string, unknown>, {
+      games: [],
+      isClosed: true
+    });
+
+  const defaultFilter = { v: 1 } as ShopFilterState;
+  assert.equal(matchesClosed(defaultFilter), false, 'default must hide a closed shop');
+  assert.equal(
+    matchesClosed({ v: 1, status: { closed: 'exclude' } } as ShopFilterState),
+    false,
+    'explicit exclude must hide a closed shop'
+  );
+  assert.equal(
+    matchesClosed({ v: 1, status: { closed: 'include' } } as ShopFilterState),
+    true,
+    'include must let a closed shop through'
+  );
+  assert.equal(
+    matchesClosed({ v: 1, status: { closed: 'only' } } as ShopFilterState),
+    true,
+    'only must match a closed shop'
+  );
+
+  // `only` rejects an open shop, while the default accepts it.
+  const matchesOpen = (state: ShopFilterState) =>
+    evalMongo(buildShopMongoFilter(state) as Record<string, unknown>, { games: [] });
+  assert.equal(matchesOpen(defaultFilter), true);
+  assert.equal(matchesOpen({ v: 1, status: { closed: 'only' } } as ShopFilterState), false);
+
+  // Meilisearch expresses the same default with the materialized boolean.
+  assert.equal(buildShopMeiliFilter(defaultFilter), 'isClosed = false');
+});
+
 // ── Suite: Meilisearch filter strings ───────────────────────────────────────
 suite('meili/filter-builder', async () => {
+  // Closed shops are hidden by default, so every Meili filter carries the
+  // materialized boolean alongside whatever dimensions the user engaged.
   assert.equal(
     buildShopMeiliFilter({ v: 1, regions: ['CN', 'JP'] } as ShopFilterState),
-    '(address.region = "CN" OR address.region = "JP")'
+    '(address.region = "CN" OR address.region = "JP") AND isClosed = false'
+  );
+  assert.equal(buildShopMeiliFilter({ v: 1 } as ShopFilterState), 'isClosed = false');
+  assert.equal(
+    buildShopMeiliFilter({ v: 1, status: { closed: 'include' } } as ShopFilterState),
+    '',
+    'including closed shops suppresses the default exclusion'
   );
   const compound = buildShopMeiliFilter({
     v: 1,
     games: { op: 'and', children: [{ titleIds: [1], quantity: { min: 2, max: 3 } }] }
   } as ShopFilterState);
-  assert.equal(compound, 'gameTokens IN [t1q2, t1q3]');
+  assert.equal(compound, 'gameTokens IN [t1q2, t1q3] AND isClosed = false');
   // Grouping preserves precedence.
   const grouped = buildShopMeiliFilter({
     v: 1,
@@ -426,7 +479,7 @@ suite('meili/filter-builder', async () => {
   } as ShopFilterState);
   assert.equal(
     grouped,
-    '(games.titleId IN [11] OR (games.titleId IN [4] AND games.quantity >= 2))'
+    '(games.titleId IN [11] OR (games.titleId IN [4] AND games.quantity >= 2)) AND isClosed = false'
   );
   // Time-dependent, geo, and activity filters are not expressible — the
   // strategy never asks, but the builder must refuse rather than approximate.
@@ -456,25 +509,34 @@ suite('meili/filter-builder', async () => {
 // case-insensitively on the shop name alone, and round-trip through the URL
 // contract with no-op and malformed shapes pruned instead of rejected.
 suite('name/mongo-translation-and-strategy', async () => {
-  // Contains: substring on `name` only, regex-escaped, case-insensitive.
+  // Contains: substring on `name` only, regex-escaped, case-insensitive, and
+  // composed with the default closed-shop exclusion.
   assert.deepEqual(buildShopMongoFilter({ v: 1, name: { value: '章丘和谐' } } as ShopFilterState), {
-    name: { $regex: '章丘和谐', $options: 'i' }
+    $and: [{ name: { $regex: '章丘和谐', $options: 'i' } }, { isClosed: { $ne: true } }]
   } as Filter<Shop>);
   // Exact: anchored; user input is escaped, never treated as a pattern.
   assert.deepEqual(
     buildShopMongoFilter({ v: 1, name: { value: 'a.b', mode: 'exact' } } as ShopFilterState),
-    { name: { $regex: '^a\\.b$', $options: 'i' } } as Filter<Shop>
+    {
+      $and: [{ name: { $regex: '^a\\.b$', $options: 'i' } }, { isClosed: { $ne: true } }]
+    } as Filter<Shop>
   );
   // Composes with the free-text query, and the count filter cannot be wider
   // than the page the name constraint defines.
   assert.deepEqual(
     buildShopMongoCountFilter({ v: 1, name: { value: 'toronto' } } as ShopFilterState, ''),
-    { name: { $regex: 'toronto', $options: 'i' } } as Filter<Shop>
+    {
+      $and: [{ name: { $regex: 'toronto', $options: 'i' } }, { isClosed: { $ne: true } }]
+    } as Filter<Shop>
   );
   assert.deepEqual(
     buildShopMongoCountFilter({ v: 1, name: { value: 'toronto' } } as ShopFilterState, 'round1'),
     {
-      $and: [{ name: { $regex: 'toronto', $options: 'i' } }, buildTextCondition('round1')]
+      $and: [
+        { name: { $regex: 'toronto', $options: 'i' } },
+        { isClosed: { $ne: true } },
+        buildTextCondition('round1')
+      ]
     } as Filter<Shop>
   );
   // Not index-expressible: refuse rather than approximate.
@@ -543,10 +605,23 @@ suite('url/round-trip', async () => {
       openNow: true,
       closesFrom: { days: { set: [0, 6], quantifier: 'any' }, minute: 1500 }
     },
-    status: { closed: 'exclude' }
+    status: { closed: 'include' }
   };
   const roundTripped = parseShopFilterParam(serializeShopFilterState(state));
   assert.deepEqual(roundTripped, state);
+
+  // `exclude` is the default, so it disappears from the canonical state;
+  // `include` is the explicit override and survives the round trip.
+  assert.deepEqual(
+    normalizeShopFilterState({ v: 1, status: { closed: 'exclude' } } as ShopFilterState),
+    { v: 1 }
+  );
+  assert.deepEqual(
+    parseShopFilterParam(
+      serializeShopFilterState({ v: 1, status: { closed: 'include' } } as ShopFilterState)
+    ),
+    { v: 1, status: { closed: 'include' } }
+  );
 
   // Empty state serializes without an `f` param.
   const emptyParams = writeShopPageQuery({
@@ -645,9 +720,10 @@ suite('url/sanitize-round-trip', async () => {
 });
 
 // ── Suite: the badge, the URL and the query builders must all agree ─────────
-// Neither `buildShopMongoFilter` nor `buildShopMeiliFilter` acts on
-// `status.closed = 'include'` or `advanced.claim = 'any'`, so such a state must
-// not count as an active filter nor serialize into a redundant `f` parameter.
+// `status.closed = 'exclude'` is the default (the query builders hide closed
+// shops when the value is absent), so it must not count as an active filter
+// nor serialize into a redundant `f` parameter. Same for
+// `advanced.claim = 'any'`.
 // The panel also creates half-finished shapes on purpose (an added but
 // unselected game requirement, a date field that was typed into and cleared),
 // and those used to show up as phantom "1 active" badges.
@@ -655,7 +731,7 @@ suite('url/no-op-filters-are-not-active', async () => {
   const emptySerialized = serializeShopFilterState(emptyShopFilterState());
 
   const noOps: Array<[string, ShopFilterState]> = [
-    ['status include', { v: 1, status: { closed: 'include' } }],
+    ['status exclude', { v: 1, status: { closed: 'exclude' } }],
     ['claim any', { v: 1, advanced: { claim: 'any' } }],
     ['empty advanced', { v: 1, advanced: {} }],
     ['empty machines', { v: 1, machines: {} }],
@@ -689,11 +765,22 @@ suite('url/no-op-filters-are-not-active', async () => {
     }
   }
 
+  // The explicit opt-in is a real filter: it counts, survives sanitizing and
+  // round-trips through the URL.
+  const includeClosed: ShopFilterState = { v: 1, status: { closed: 'include' } };
+  assert.equal(countActiveFilters(includeClosed), 1);
+  assert.deepEqual(normalizeShopFilterState(includeClosed), includeClosed);
+  assert.deepEqual(
+    parseShopFilterParam(serializeShopFilterState(includeClosed)),
+    includeClosed,
+    'include must not be treated as the default'
+  );
+
   // A no-op sibling never hides a real one.
   const mixed: ShopFilterState = {
     v: 1,
     regions: ['JP'],
-    status: { closed: 'include' },
+    status: { closed: 'exclude' },
     advanced: { claim: 'any', createdAfter: '2024-01-01T00:00:00.000Z' }
   };
   assert.equal(countActiveFilters(mixed), 2);
@@ -770,15 +857,15 @@ suite('region/chip-labels-and-broad-regions', async () => {
   // Both backends match a region ID against the stored root → leaf chain, so an
   // ancestor ID already selects every descendant — no leaf expansion needed.
   assert.deepEqual(buildShopMongoFilter(broad), {
-    'address.region': { $in: ['JP'] }
+    $and: [{ 'address.region': { $in: ['JP'] } }, { isClosed: { $ne: true } }]
   } as never);
   assert.equal(
     buildShopMeiliFilter(broad),
-    '(address.region = "JP")',
+    '(address.region = "JP") AND isClosed = false',
     'a broad region must produce the same Meili predicate as a leaf'
   );
   assert.deepEqual(buildShopMongoFilter(broadAndLeaf), {
-    'address.region': { $in: ['JP', 'JP-13'] }
+    $and: [{ 'address.region': { $in: ['JP', 'JP-13'] } }, { isClosed: { $ne: true } }]
   } as never);
 });
 
@@ -884,7 +971,11 @@ suite('mongo/geo-applies-to-total', async () => {
     'the total must not stay the unfiltered predicate when near-me is on'
   );
   assert.deepEqual(geoCount, {
-    $and: [buildShopMongoFilter(geoFilter), buildShopGeoFilter(geoFilter)]
+    $and: [
+      { 'address.region': { $in: ['JP-13'] } },
+      { isClosed: { $ne: true } },
+      buildShopGeoFilter(geoFilter)
+    ]
   });
 
   // The radius is strictly monotonic: a tighter radius is a smaller angle.
@@ -905,10 +996,15 @@ suite('mongo/geo-applies-to-total', async () => {
   const geoText = buildShopMongoCountFilter(geoFilter, 'maimai');
   const textCondition = buildTextCondition('maimai');
   assert.deepEqual(buildShopMongoPredicate(geoFilter, 'maimai'), {
-    $and: [buildShopMongoFilter(geoFilter), textCondition]
+    $and: [{ 'address.region': { $in: ['JP-13'] } }, { isClosed: { $ne: true } }, textCondition]
   });
   assert.deepEqual(geoText, {
-    $and: [buildShopMongoFilter(geoFilter), textCondition, buildShopGeoFilter(geoFilter)]
+    $and: [
+      { 'address.region': { $in: ['JP-13'] } },
+      { isClosed: { $ne: true } },
+      textCondition,
+      buildShopGeoFilter(geoFilter)
+    ]
   });
   // A blank query adds nothing.
   assert.deepEqual(

@@ -22,6 +22,7 @@ import { computeWalkSeconds, snapToStation, runMetroDijkstra } from '$lib/openme
 import { buildShopMongoFilter } from '$lib/utils/shops/filter-query.server';
 import { isShopOpenAt } from '$lib/utils/shops/derived';
 import { parseShopFilterParam, withoutGeoFilter } from '$lib/utils/shops/filter';
+import { emptyShopFilterState } from '$lib/schemas/shop-filter';
 import type { MetroDijkstra, MetroSnapResult } from '$lib/openmetro/graph.server';
 import { getMetroSnapshot } from '$lib/openmetro/snapshot.server';
 import type { MetroSnapshotNetwork } from '$lib/openmetro/snapshot.server';
@@ -62,12 +63,10 @@ export const loadShops = async ({ url }: { url: URL }): Promise<DiscoverResponse
   // would contradict them. Stripped here as well as in the panel so the active
   // filter count and the query can never disagree.
   const parsedFilter = parseShopFilterParam(queryUrl.searchParams.get('f'));
-  const structuredFilter = parsedFilter ? withoutGeoFilter(parsedFilter) : null;
-  const structuredParts: Record<string, unknown>[] = structuredFilter
-    ? Object.keys(buildShopMongoFilter(structuredFilter)).length > 0
-      ? [buildShopMongoFilter(structuredFilter) as Record<string, unknown>]
-      : []
-    : [];
+  const structuredFilter = withoutGeoFilter(parsedFilter ?? emptyShopFilterState());
+  const structuredQuery = buildShopMongoFilter(structuredFilter) as Record<string, unknown>;
+  const structuredParts: Record<string, unknown>[] =
+    Object.keys(structuredQuery).length > 0 ? [structuredQuery] : [];
 
   // Normalize the origin to the coordinate system selected for its territory.
   if (convertFrom) {

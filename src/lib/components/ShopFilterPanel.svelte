@@ -826,11 +826,11 @@
               <span class="text-base-content/70 text-xs">{m.filter_closed()}</span>
               <select
                 class="select select-bordered select-sm w-full"
-                value={draft.status?.closed ?? 'include'}
+                value={draft.status?.closed ?? 'exclude'}
                 onchange={(e) => {
                   const closed = (e.target as HTMLSelectElement).value as
                     'include' | 'exclude' | 'only';
-                  if (closed === 'include') {
+                  if (closed === 'exclude') {
                     if (draft.status && Object.keys(draft.status).length > 0)
                       delete draft.status.closed;
                   } else {

@@ -111,7 +111,15 @@ export const globeContract = {
           .string()
           .optional()
           .describe(bilingual('逗号分隔的游戏系列 ID。', 'Comma separated game title IDs.')),
-        f: z.string().optional().describe(bilingual('编码后的筛选状态。', 'Encoded filter state.')),
+        f: z
+          .string()
+          .optional()
+          .describe(
+            bilingual(
+              '编码后的筛选状态。省略时默认隐藏已闭店店铺。',
+              'Encoded filter state. Defaults to exclude (hide permanently closed shops).'
+            )
+          ),
         region: z
           .string()
           .optional()
@@ -143,7 +151,15 @@ export const globeContract = {
           .string()
           .optional()
           .describe(bilingual('逗号分隔的游戏系列 ID。', 'Comma separated game title IDs.')),
-        f: z.string().optional().describe(bilingual('编码后的筛选状态。', 'Encoded filter state.')),
+        f: z
+          .string()
+          .optional()
+          .describe(
+            bilingual(
+              '编码后的筛选状态。省略时默认隐藏已闭店店铺。',
+              'Encoded filter state. Defaults to exclude (hide permanently closed shops).'
+            )
+          ),
         region: z
           .string()
           .optional()

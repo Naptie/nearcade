@@ -15,6 +15,9 @@ import { bilingual } from './common';
  * It routes the query to the Mongo strategy — see
  * `describeShopSearchStrategy`.
  *
+ * `status.closed` defaults to `exclude`: permanently closed shops are hidden
+ * unless the caller explicitly asks for `include` or `only`.
+ *
  * Game filter semantics: a leaf is ONE requirement on a SINGLE game entry —
  * `titleIds` is an IN-set and `quantity` a range evaluated against the
  * per-title aggregated machine count (two qty-1 maimai entries count as 2).
@@ -179,7 +182,15 @@ const shopFilterStateObjectSchema = z
       .optional(),
     status: z
       .object({
-        closed: z.enum(['include', 'exclude', 'only']).optional()
+        closed: z
+          .enum(['include', 'exclude', 'only'])
+          .optional()
+          .describe(
+            bilingual(
+              '是否显示已闭店店铺：exclude（默认）隐藏，include 包含，only 仅看闭店。省略等同于 exclude。',
+              'Whether to show permanently closed shops: exclude (default) hides them, include shows all shops, only shows closed shops. Omitted means exclude.'
+            )
+          )
       })
       .optional(),
     activity: z
@@ -268,15 +279,17 @@ const normalizeGameNode = (
  * Drop everything the query builders ignore anyway, so the "N active filters"
  * badge, the serialized URL and the actual result set always agree.
  *
- * Neither `buildShopMongoFilter` nor `buildShopMeiliFilter` acts on
- * `status.closed = 'include'` or `advanced.claim = 'any'`; a `false` hours flag,
- * an empty `weekly` object, a date bound that does not parse, a schedule row
- * without weekdays, a name value that is empty after trimming and a game leaf
- * without titles or quantity are all no-ops
- * too. The panel deliberately keeps partially-filled rows while the user works,
- * and a hand-edited or pre-normalization URL can carry the same shapes — left
- * alone they would be reported as phantom "active" filters and would serialize
- * into a redundant `f` parameter. Idempotent, and never rejects anything.
+ * `status.closed = 'exclude'` is the default (closed shops are hidden), so it
+ * is the one status value the query builders treat as absent; `'include'` and
+ * `'only'` are explicit overrides and stay. The same goes for
+ * `advanced.claim = 'any'`. A `false` hours flag, an empty `weekly` object, a
+ * date bound that does not parse, a schedule row without weekdays, a name
+ * value that is empty after trimming and a game leaf without titles or
+ * quantity are all no-ops too. The panel deliberately keeps partially-filled
+ * rows while the user works, and a hand-edited or pre-normalization URL can
+ * carry the same shapes — left alone they would be reported as phantom
+ * "active" filters and would serialize into a redundant `f` parameter.
+ * Idempotent, and never rejects anything.
  */
 export const normalizeShopFilterState = (state: ShopFilterState): ShopFilterState => {
   const cleaned: ShopFilterState = { v: state.v };
@@ -302,7 +315,7 @@ export const normalizeShopFilterState = (state: ShopFilterState): ShopFilterStat
     if (hours.weekly && Object.keys(hours.weekly).length === 0) delete hours.weekly;
     if (Object.keys(hours).length > 0) cleaned.hours = hours;
   }
-  if (state.status?.closed && state.status.closed !== 'include') {
+  if (state.status?.closed && state.status.closed !== 'exclude') {
     cleaned.status = { closed: state.status.closed };
   }
   if (state.activity && Object.keys(state.activity).length > 0) cleaned.activity = state.activity;

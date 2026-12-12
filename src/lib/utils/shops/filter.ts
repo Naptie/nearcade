@@ -12,6 +12,11 @@
  * so old links and bookmarks keep working. The app itself always writes `f`
  * going forward.
  *
+ * An omitted `status.closed` means `exclude`: permanently closed shops are
+ * hidden on every surface unless the filter explicitly asks for `include` or
+ * `only`. That default lives in the query builders and the panel, not in the
+ * serialized state, so an all-default filter still serializes to no `f`.
+ *
  * WHY THIS IS ITS OWN MODULE — it is the only half of the filter that runs in
  * the browser. Six components (the filter panel, the globe, the admin region
  * tree, and three page components) read and write the URL through here, while
@@ -212,8 +217,8 @@ export const writeShopPageQuery = ({ q, sort, page, filter }: ShopPageQuery): UR
 /**
  * Number of active filter dimensions, for the panel badge.
  *
- * Counts what will actually reach the query builders, so the badge matches the
- * filter that gets applied even while the user is halfway through a row. It
+ * Counts non-default dimensions, so the badge matches what the user engaged —
+ * the default closed-shop exclusion does not count as an active filter. It
  * runs on the raw panel draft, not on the serialized state, so the count can
  * lead the URL by one step — but never the other way round.
  */

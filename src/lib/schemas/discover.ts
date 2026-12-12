@@ -89,8 +89,8 @@ export const discoverQuerySchema = z.object({
     .optional()
     .describe(
       bilingual(
-        '结构化筛选状态（base64url JSON，见 /shops 的 f 参数）。',
-        'Structured filter state (base64url JSON, same as the /shops f parameter).'
+        '结构化筛选状态（base64url JSON，见 /shops 的 f 参数）。省略 status.closed 时默认为 exclude（隐藏已闭店店铺）。',
+        'Structured filter state (base64url JSON, same as the /shops f parameter). An omitted status.closed defaults to exclude (hide permanently closed shops).'
       )
     ),
   gameTitleIds: z
