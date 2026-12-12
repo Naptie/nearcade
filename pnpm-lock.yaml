@@ -6885,8 +6885,8 @@ packages:
   wrappy@1.0.2:
     resolution: {integrity: sha512-l4Sp/DRseor9wL6EvV2+TuQn63dMkPjZ/sp9XkghTEbV9KlPS1xUsZ3u7/IQO4wxtcFB4bgpQPRcR3QCvezPcQ==}
 
-  ws@5.2.5:
-    resolution: {integrity: sha512-G0gACQIjFmv7NqpaOAXEpe9nEtRYD6ZCy2Ip/B4EzR08qEwnf/wYJoQd3cjosPdnJsHkeh0j2tzOaIBZIOC1yA==}
+  ws@5.2.9:
+    resolution: {integrity: sha512-JZ4psBnTQop/fqcGAmqqoOugblyx3uEHwwWKAwdFxOzxu0pbLHVifL57i0beW6PYWe5fzi3Tc7ZdPx3bJAioQQ==}
     peerDependencies:
       bufferutil: ^4.0.1
       utf-8-validate: ^5.0.2
@@ -9025,7 +9025,7 @@ snapshots:
       '@types/ws': 7.4.7
       localstorage-memory: 1.0.3
       superagent: 8.1.2(supports-color@10.2.2)
-      ws: 5.2.5
+      ws: 5.2.9
     transitivePeerDependencies:
       - bufferutil
       - supports-color
@@ -14621,7 +14621,7 @@ snapshots:
 
   wrappy@1.0.2: {}
 
-  ws@5.2.5:
+  ws@5.2.9:
     dependencies:
       async-limiter: 1.0.1
 
