@@ -10,7 +10,8 @@ let _client: ReturnType<typeof createClient> | undefined;
 function getClient() {
   if (!_client) {
     _client = createClient(SMS_BASE_URL, {
-      headers: { authorization: `Bearer ${SSC_SECRET}` }
+      headers: { authorization: `Bearer ${SSC_SECRET}` },
+      parseDate: false
     });
   }
   return _client;

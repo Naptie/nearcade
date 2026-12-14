@@ -7,7 +7,7 @@
   import { pageTitle } from '$lib/utils';
   import { toast } from '$lib/notifications/toast.svelte';
   import { slide } from 'svelte/transition';
-  import { untrack } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import type { PageData } from './$types';
 
   type PhonePageData = PageData & {
@@ -56,6 +56,18 @@
   let telegramExpiresAt = $state(0);
   let telegramPhone = $state('');
   let telegramDialCode = $state('');
+
+  const TELEGRAM_SESSION_STORAGE_KEY = 'nearcade:phone:telegram-session';
+
+  interface StoredTelegramSession {
+    sessionId: string;
+    deepLink: string;
+    expiresAt: string;
+    ttl: number;
+    phoneNumber: string;
+    dialCode: string;
+    expiresAtMs: number;
+  }
 
   // Removal state
   let isRemoving = $state(false);
@@ -303,8 +315,7 @@
       telegramSession &&
       (phoneNumber.trim() !== telegramPhone || countryCode.trim() !== telegramDialCode)
     ) {
-      stopTelegramPolling();
-      telegramSession = null;
+      clearTelegramSession();
     }
   });
 
@@ -378,29 +389,53 @@
     }
   }
 
+  function storeTelegramSession(session: StoredTelegramSession) {
+    try {
+      sessionStorage.setItem(TELEGRAM_SESSION_STORAGE_KEY, JSON.stringify(session));
+    } catch {
+      // Storage unavailable (private mode/quota) — polling still works in-memory.
+    }
+  }
+
+  function clearStoredTelegramSession() {
+    try {
+      sessionStorage.removeItem(TELEGRAM_SESSION_STORAGE_KEY);
+    } catch {
+      // Ignore unavailable storage.
+    }
+  }
+
+  function clearTelegramSession() {
+    stopTelegramPolling();
+    clearStoredTelegramSession();
+    telegramSession = null;
+  }
+
+  function telegramExpiryMs(session: { expiresAt?: string; ttl: number }): number {
+    const parsed = session.expiresAt ? Date.parse(session.expiresAt) : NaN;
+    return Number.isFinite(parsed) ? parsed : Date.now() + session.ttl * 1000;
+  }
+
   async function pollTelegramStatus(sessionId: string) {
     try {
       const body = await orpc.phone.status({ sessionId, locale: getLocale() });
 
       if (body.status === 'verified') {
-        stopTelegramPolling();
-        telegramSession = null;
+        clearTelegramSession();
         toast(m.phone_settings_verify_success(), { type: 'success' });
         await invalidateAll();
         return;
       }
 
       if (body.status === 'expired' || Date.now() > telegramExpiresAt) {
-        stopTelegramPolling();
-        telegramSession = null;
+        clearTelegramSession();
         toast(m.phone_settings_telegram_expired(), { type: 'error' });
         return;
       }
       // 'pending' — keep polling
     } catch (error) {
       if (isApiError(error)) {
-        stopTelegramPolling();
-        telegramSession = null;
+        clearTelegramSession();
         toast(m.phone_settings_error(), { type: 'error' });
         return;
       }
@@ -408,17 +443,67 @@
     }
   }
 
-  function startTelegramPolling(session: { sessionId: string; ttl: number }) {
-    telegramExpiresAt = Date.now() + session.ttl * 1000;
+  function startTelegramPolling(session: { sessionId: string; ttl: number; expiresAt?: string }) {
+    telegramExpiresAt = telegramExpiryMs(session);
     stopTelegramPolling();
-    telegramPollTimer = setInterval(() => {
+    const poll = () => {
       if (!telegramSession) {
         stopTelegramPolling();
         return;
       }
       pollTelegramStatus(telegramSession.sessionId);
-    }, 2500);
+    };
+    poll();
+    telegramPollTimer = setInterval(poll, 2500);
   }
+
+  onMount(() => {
+    // Mobile browsers can suspend or reload the page while the user is in
+    // Telegram; restore a still-valid pending session so polling continues.
+    try {
+      const raw = sessionStorage.getItem(TELEGRAM_SESSION_STORAGE_KEY);
+      if (raw) {
+        const stored = JSON.parse(raw) as StoredTelegramSession;
+        if (
+          typeof stored?.sessionId === 'string' &&
+          typeof stored.deepLink === 'string' &&
+          typeof stored.phoneNumber === 'string' &&
+          typeof stored.dialCode === 'string' &&
+          typeof stored.ttl === 'number' &&
+          Number.isFinite(stored.expiresAtMs) &&
+          stored.expiresAtMs > Date.now()
+        ) {
+          phoneNumber = stored.phoneNumber;
+          countryCode = stored.dialCode;
+          telegramPhone = stored.phoneNumber;
+          telegramDialCode = stored.dialCode;
+          telegramSession = {
+            sessionId: stored.sessionId,
+            deepLink: stored.deepLink,
+            expiresAt: stored.expiresAt,
+            ttl: stored.ttl
+          };
+          startTelegramPolling(telegramSession);
+        } else {
+          clearStoredTelegramSession();
+        }
+      }
+    } catch {
+      clearStoredTelegramSession();
+    }
+
+    const pollWhenVisible = () => {
+      if (document.visibilityState === 'visible' && telegramSession) {
+        pollTelegramStatus(telegramSession.sessionId);
+      }
+    };
+    document.addEventListener('visibilitychange', pollWhenVisible);
+    window.addEventListener('focus', pollWhenVisible);
+    return () => {
+      document.removeEventListener('visibilitychange', pollWhenVisible);
+      window.removeEventListener('focus', pollWhenVisible);
+    };
+  });
 
   const handleSendCode = async () => {
     const trimmedPhone = phoneNumber.trim();
@@ -460,16 +545,23 @@
       if (body.method === 'telegram') {
         // Start the Telegram verification flow: hand the deep link to the
         // user and poll the session status until verified or expired.
-        telegramPhone = trimmedPhone;
-        telegramDialCode = trimmedDialCode;
-        telegramSession = {
+        const session = {
           sessionId: body.sessionId,
           deepLink: body.deepLink,
           expiresAt: body.expiresAt,
           ttl: body.ttl
         };
+        telegramPhone = trimmedPhone;
+        telegramDialCode = trimmedDialCode;
+        telegramSession = session;
+        storeTelegramSession({
+          ...session,
+          phoneNumber: trimmedPhone,
+          dialCode: trimmedDialCode,
+          expiresAtMs: telegramExpiryMs(session)
+        });
         open(body.deepLink, '_blank', 'noopener,noreferrer');
-        startTelegramPolling(telegramSession);
+        startTelegramPolling(session);
       } else {
         codeSent = true;
       }
@@ -561,9 +653,8 @@
       await orpc.phone.remove();
 
       toast(m.phone_settings_unbind_success(), { type: 'success' });
-      stopTelegramPolling();
+      clearTelegramSession();
       codeSent = false;
-      telegramSession = null;
       phoneNumber = '';
       countryCode = '';
       code = '';
@@ -727,6 +818,14 @@
           <div class="flex flex-wrap items-center gap-3">
             <span class="loading loading-spinner loading-sm text-primary"></span>
             <p class="flex-1 text-sm">{m.phone_settings_telegram_waiting()}</p>
+            <a
+              class="btn btn-telegram btn-soft btn-xs sm:btn-sm"
+              href={telegramSession.deepLink}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              {m.go_to_telegram()}
+            </a>
           </div>
         </div>
       {/if}
