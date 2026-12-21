@@ -93,9 +93,20 @@ export const imageAssetSchema = z
  */
 export const imageDocumentSchema = imageAssetSchema.extend(imageStorageFieldsShape);
 
+/**
+ * An optional field of the upload form.
+ *
+ * The `.optional()` in front of the transform is load-bearing. Zod 4 decides
+ * whether an object key may be *missing* from the field's input optionality,
+ * not from the values the field happens to accept: a field written as
+ * `z.union([...]).transform(...)` accepts `undefined` when it is present, but
+ * the object still treats the key as required and refuses a request that omits
+ * it with "expected nonoptional, received undefined".
+ */
 const optionalTrimmedString = (description: string) =>
   z
     .union([z.string(), z.null(), z.undefined()])
+    .optional()
     .transform((value) => {
       const trimmed = value?.trim();
       return trimmed ? trimmed : undefined;
@@ -105,6 +116,7 @@ const optionalTrimmedString = (description: string) =>
 const optionalPositiveIntegerInput = (description: string) =>
   z
     .union([z.string(), z.number(), z.null(), z.undefined()])
+    .optional()
     .transform((value) => {
       if (value === null || value === undefined || value === '') return undefined;
       return typeof value === 'number' ? value : Number(value);
@@ -147,11 +159,13 @@ export const imageOwnerFieldsShape = {
   ),
   draftKind: z
     .union([z.string(), z.null(), z.undefined()])
+    .optional()
     .transform((value) => value?.trim() || undefined)
     .pipe(z.union([imageDraftKindSchema, z.undefined()]))
     .describe(bilingual('草稿图片用途。', 'Draft image purpose.')),
   organizationType: z
     .union([z.string(), z.null(), z.undefined()])
+    .optional()
     .transform((value) => value?.trim() || undefined)
     .pipe(z.union([imageDraftOrganizationTypeSchema, z.undefined()]))
     .describe(bilingual('草稿所属组织类型。', 'Organization type for a draft image.')),

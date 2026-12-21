@@ -43,6 +43,10 @@
  *     the router serves. A path the router serves but the index does not match
  *     would be answered "closed" by the index while the router serves it — so
  *     an OAuth token would be refused where an anonymous caller succeeds.
+ * 13. A field that accepts `undefined` is a key the request may omit. Zod 4
+ *     decides that from the field's input optionality, not from the values it
+ *     accepts, so a field written as `z.union([...]).transform(...)` is
+ *     required in practice and refuses every request that leaves it out.
  *
  * Every invariant here reads only tracked files, so the check runs identically
  * in CI and on a clean checkout.
@@ -80,13 +84,33 @@ type ProcedureInfo = {
   guard: string;
   credentials: CredentialKind[];
   deprecated: boolean;
+  inputSchema?: ZodLikeSchema;
 };
+
+/**
+ * The part of a Zod schema this check needs.
+ *
+ * Declared structurally rather than imported from Zod, because the check reads
+ * the schemas through the contract's `~orpc` bag — the same schema instances
+ * the runtime validates with — and must not depend on Zod's own types to do
+ * it.
+ */
+type ZodLikeSchema = {
+  safeParse: (value: unknown) => ZodLikeParseResult;
+  shape?: Record<string, ZodLikeSchema>;
+};
+
+type ZodLikeParseResult =
+  { success: true } | { success: false; error: { issues: { path: PropertyKey[] }[] } };
 
 const collect = (value: unknown, pathSoFar: string[] = []): ProcedureInfo[] => {
   if (!value || typeof value !== 'object') return [];
 
   const candidate = value as {
-    '~orpc'?: { route?: { method?: string; path?: string; operationId?: string } };
+    '~orpc'?: {
+      route?: { method?: string; path?: string; operationId?: string };
+      inputSchema?: ZodLikeSchema;
+    };
   };
   const route = candidate['~orpc']?.route;
 
@@ -102,7 +126,8 @@ const collect = (value: unknown, pathSoFar: string[] = []): ProcedureInfo[] => {
         scope: meta.scope,
         guard: meta.guard,
         credentials: meta.credentials,
-        deprecated: meta.deprecated
+        deprecated: meta.deprecated,
+        inputSchema: candidate['~orpc']?.inputSchema
       }
     ];
   }
@@ -649,6 +674,69 @@ for (const procedure of procedures) {
       `index answers "${matched ?? 'no procedure'}" for ${sample}. The index decides ` +
       `whether an OAuth client may call it, so the two have to agree.`
   );
+}
+
+// ── 13. a field that accepts undefined is an optional key ───────────────────
+//
+// Zod 4 decides whether an object key may be *missing* from the field's input
+// optionality — not from the values the field happens to accept. A field
+// written as `z.union([...]).transform(...)` accepts `undefined` when it is
+// present, but the object still treats the key as required, so a request that
+// omits it is refused with "expected nonoptional, received undefined".
+//
+// The check is stated as a shape rather than as a special case: for every
+// object in a contract input schema, a field that accepts `undefined` must be
+// a key the object may omit. Writing such a field as
+// `.optional().transform(...)` — as the rest of the API layer does — is what
+// keeps it omittable.
+
+/**
+ * Collect the fields of an object schema that accept `undefined` yet are
+ * still treated as required keys.
+ */
+const effectivelyRequiredFields = (
+  schema: ZodLikeSchema | undefined,
+  trail: string[] = []
+): string[] => {
+  if (!schema || typeof schema.safeParse !== 'function') return [];
+
+  const shape = schema.shape;
+  if (!shape) return [];
+
+  // The keys the object refuses when they are missing.
+  const omitted = schema.safeParse({});
+  const refusedKeys = new Set(
+    omitted.success
+      ? []
+      : omitted.error.issues
+          .filter((issue) => issue.path.length === 1)
+          .map((issue) => String(issue.path[0]))
+  );
+
+  const problems: string[] = [];
+
+  for (const [key, field] of Object.entries(shape)) {
+    const acceptsUndefined = field.safeParse(undefined).success;
+
+    if (acceptsUndefined && refusedKeys.has(key)) {
+      problems.push([...trail, key].join('.'));
+    }
+
+    problems.push(...effectivelyRequiredFields(field, [...trail, key]));
+  }
+
+  return problems;
+};
+
+for (const procedure of procedures) {
+  for (const field of effectivelyRequiredFields(procedure.inputSchema)) {
+    failures.push(
+      `${procedure.method} ${procedure.routePath} treats the field "${field}" as required, ` +
+        `but the field accepts \`undefined\`. Zod 4 decides whether a key may be missing from the ` +
+        `field's input optionality, so the field has to carry an \`.optional()\` — otherwise a ` +
+        `request that leaves it out is refused with "expected nonoptional, received undefined".`
+    );
+  }
 }
 
 // ── report ─────────────────────────────────────────────────────────────────
