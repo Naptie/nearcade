@@ -246,14 +246,7 @@ export const imageUploadProgressEventSchema = z.object({
 export const imageUploadDoneEventSchema = z.object({
   phase: z.literal('done').describe(bilingual('上传阶段。', 'Upload phase.')),
   imageId: imageAssetIdSchema.describe(bilingual('新图片 ID。', 'New image ID.')),
-  url: z.string().describe(bilingual('上传后的图片 URL。', 'Uploaded image URL.')),
-  storageProvider: imageStorageProviderSchema,
-  storageKey: z.string().describe(bilingual('存储键。', 'Storage key.')),
-  storageObjectId: z
-    .string()
-    .nullable()
-    .optional()
-    .describe(bilingual('远端存储对象 ID。', 'Remote storage object ID.'))
+  url: z.string().describe(bilingual('上传后的图片 URL。', 'Uploaded image URL.'))
 });
 
 export const imageUploadErrorEventSchema = z.object({
