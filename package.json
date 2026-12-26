@@ -119,7 +119,7 @@
     "ip2region.js": "^3.1.8",
     "leancloud-storage": "^4.15.2",
     "meilisearch": "^0.58.0",
-    "mongodb": "^7.5.0",
+    "mongodb": "^7.9.0",
     "nanoid": "^6.0.1",
     "openmetro-client": "github:Naptie/openmetro#client",
     "picocolors": "^1.1.1",
