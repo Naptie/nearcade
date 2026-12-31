@@ -33,6 +33,8 @@
     /** Optional bindable state reporting whether an active translation is
      * available for this text. */
     hasTranslation?: boolean;
+    /** Optional bindable reporting the text currently shown (translation or original). */
+    displayedText?: string;
     class?: string;
   }
 
@@ -46,6 +48,7 @@
     showBadge = true,
     showOriginal = $bindable(false),
     hasTranslation = $bindable(false),
+    displayedText = $bindable(''),
     class: className = ''
   }: Props = $props();
 
@@ -62,6 +65,10 @@
   );
   const translated = $derived(effectiveTranslation ?? fetched);
   const displayed = $derived(showOriginal ? text : (translated ?? text));
+
+  $effect(() => {
+    displayedText = displayed;
+  });
 
   $effect(() => {
     hasTranslation = UGC_TRANSLATION_ENABLED && Boolean(translated);
