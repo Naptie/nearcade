@@ -48,7 +48,9 @@
     showBadge = true,
     showOriginal = $bindable(false),
     hasTranslation = $bindable(false),
-    displayedText = $bindable(''),
+    // Write-only bindable: it's only reported to the parent, never read here.
+    // eslint-disable-next-line no-useless-assignment
+    displayedText = $bindable(),
     class: className = ''
   }: Props = $props();
 
