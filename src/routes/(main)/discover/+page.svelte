@@ -768,11 +768,11 @@
     // own `font: 12px/20px Helvetica Neue…` on `.maplibregl-map` would
     // otherwise leak into every popup and the card reads as a different site.
     //
-    // No `backdrop-blur`: `bg-base-100` is opaque, so the blur had nothing to
-    // sample — but its backdrop root still re-rasterised the text on every
-    // animated frame, which is what made the whole card read soft.
+    // The card is semi-transparent (`bg-base-100/70`) so the map stays readable
+    // underneath. Still no `backdrop-blur`: its backdrop root re-rasterises the text on every
+    // animated frame, which made the whole card read soft.
     container.className =
-      'discover-popup bg-base-100 text-base-content border-base-content/10 relative min-w-56 max-w-80 space-y-2 rounded-xl border p-3 shadow-lg';
+      'discover-popup bg-base-100/70 text-base-content border-base-content/10 relative min-w-56 max-w-80 space-y-2 rounded-xl border p-3 shadow-lg';
 
     const header = document.createElement('div');
     header.className = 'space-y-1';
@@ -3381,7 +3381,10 @@
     position: absolute;
     width: 14px;
     height: 14px;
-    background-color: var(--color-base-100);
+    /* Same translucency as the card (bg-base-100/70). The square is clipped to
+       the half outside the card per anchor below, so the overlapping half does
+       not double up the alpha and show through as a darker patch. */
+    background-color: color-mix(in oklab, var(--color-base-100) 70%, transparent);
     transform: rotate(45deg);
   }
 
@@ -3390,6 +3393,7 @@
     top: -7px;
     left: 50%;
     margin-left: -7px;
+    clip-path: polygon(0 0, 100% 0, 0 100%);
   }
 
   /* The card sits above the point → the tail points down at it. */
@@ -3397,6 +3401,7 @@
     bottom: -7px;
     left: 50%;
     margin-left: -7px;
+    clip-path: polygon(100% 0, 100% 100%, 0 100%);
   }
 
   /* The card sits to the right of the point → the tail points left. */
@@ -3404,6 +3409,7 @@
     left: -7px;
     top: 50%;
     margin-top: -7px;
+    clip-path: polygon(0 0, 0 100%, 100% 100%);
   }
 
   /* The card sits to the left of the point → the tail points right. */
@@ -3411,6 +3417,7 @@
     right: -7px;
     top: 50%;
     margin-top: -7px;
+    clip-path: polygon(0 0, 100% 0, 100% 100%);
   }
 
   /* Corner anchors: the card's own corner is the pointer. That corner is
